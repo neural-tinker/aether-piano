@@ -1,0 +1,126 @@
+{
+  "slug": "aether-piano",
+  "domain": "aether_piano",
+  "target_type": "integration",
+  "card_title": "Aether Piano",
+  "card_description": "Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.",
+  "version": "1.0.0",
+  "github_owner": "neural-tinker",
+  "repo_name": "aether-piano",
+  "repo_url": "https://github.com/neural-tinker/aether-piano",
+  "pages_url": "https://neural-tinker.github.io/aether-piano/",
+  "custom_sandbox": true,
+  "use_generic_entities": false,
+  "bundles": [
+    {
+      "tag": "aether-piano",
+      "title": "Aether Piano",
+      "candidates": [
+        "./frontend/aether-piano.js",
+        "./aether_piano_static/aether-piano.js",
+        "../custom_components/aether_piano/frontend/aether-piano.js"
+      ]
+    }
+  ],
+  "extra_entities": {
+    "media_player.living_room_speaker": {
+      "state": "idle",
+      "attributes": {
+        "friendly_name": "Living Room Speaker",
+        "icon": "mdi:speaker-wireless",
+        "volume_level": 0.45,
+        "supported_features": 152463
+      }
+    },
+    "media_player.study_homepod": {
+      "state": "idle",
+      "attributes": {
+        "friendly_name": "Study HomePod",
+        "icon": "mdi:speaker-wireless",
+        "volume_level": 0.35,
+        "supported_features": 152463
+      }
+    },
+    "media_player.bedroom_speaker": {
+      "state": "idle",
+      "attributes": {
+        "friendly_name": "Bedroom Speaker",
+        "icon": "mdi:speaker-wireless",
+        "volume_level": 0.3,
+        "supported_features": 152463
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "name": "Start classical piano stream",
+      "description": "Start procedural solo classical piano streaming on target media_player speakers."
+    },
+    "random": {
+      "name": "Start one-time random recital",
+      "description": "Start an ephemeral randomized recital that reverts to saved settings when stopped."
+    },
+    "stop": {
+      "name": "Stop classical piano stream",
+      "description": "Smoothly fade out and stop playback and return the engine to 0% CPU dormancy."
+    },
+    "set_dynamics": {
+      "name": "Switch Daytime / Nighttime dynamics",
+      "description": "Toggle between Daytime Natural dynamics and Nighttime peak clamping live."
+    }
+  },
+  "ws_commands": [
+    "aether_piano/get_state",
+    "aether_piano/subscribe",
+    "aether_piano/mutate"
+  ],
+  "initial_integration_state": {
+    "revision": 1,
+    "global_settings": {
+      "admin_lock": true,
+      "admin_control_only": false
+    },
+    "card_settings": {},
+    "piano": {
+      "status": "stopped",
+      "is_broadcasting": false,
+      "is_buffering": false,
+      "random_mode_active": false,
+      "session_seed": 2139802984,
+      "target_speakers": [],
+      "active_speakers": [],
+      "subscriber_count": 0,
+      "subscribers": [],
+      "volume_level": 45,
+      "dynamic_mode": "daytime",
+      "nighttime_enabled": false,
+      "night_high_shelf": true,
+      "character": "nocturne",
+      "characters": [
+        "nocturne"
+      ],
+      "character_weights": {
+        "nocturne": 60,
+        "prelude": 25,
+        "reverie": 15
+      },
+      "active_character": "nocturne",
+      "handoffs_completed": 0,
+      "tempo_bpm": 68,
+      "sustain_resonance": 55,
+      "brightness": 58,
+      "phrase_seconds": 40,
+      "current_key": "Db Major",
+      "phrases_generated": 0,
+      "last_phrase_synth_ms": 0,
+      "buffer_seconds": 0,
+      "fade_in_seconds": 3,
+      "default_fade_out_minutes": 5,
+      "watchdog_mode": "strict",
+      "watchdog_max_retries": 4,
+      "max_subscribers": 6,
+      "watchdog_reconnects": 0,
+      "last_error": null
+    }
+  }
+}

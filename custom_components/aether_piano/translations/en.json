@@ -1,0 +1,212 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Aether Piano",
+        "description": "Enable procedural solo classical piano synthesis, real-time multi-device household sync, local LAN speaker streaming, and automatic registration of the Aether Piano Lovelace card.",
+        "data": {
+          "internal_url_override": "Local LAN base URL override (optional)",
+          "watchdog_mode": "Speaker watchdog recovery mode"
+        }
+      }
+    },
+    "error": {
+      "invalid_internal_url": "Enter a valid local LAN network URL (cloud Nabu Casa addresses are not permitted)."
+    },
+    "abort": {
+      "already_configured": "Aether Piano is already configured on this Home Assistant instance.",
+      "single_instance_allowed": "Only a single Aether Piano instance is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Aether Piano Options",
+        "description": "Adjust local LAN base URL override, stream fade timings, and multi-room speaker guardrails.",
+        "data": {
+          "internal_url_override": "Local LAN base URL override (optional)",
+          "fade_in_seconds": "Join and reconnect fade-in duration",
+          "default_fade_out_minutes": "Auto-stop timer fade-out duration",
+          "watchdog_mode": "Speaker watchdog recovery mode",
+          "watchdog_max_retries": "Maximum watchdog reconnect attempts",
+          "max_subscribers": "Maximum concurrent speaker streams"
+        }
+      }
+    },
+    "error": {
+      "invalid_internal_url": "Enter a valid local LAN network URL (cloud Nabu Casa addresses are not permitted)."
+    }
+  },
+  "selector": {
+    "watchdog_mode": {
+      "options": {
+        "strict": "Strict (Voice-Stop Friendly)",
+        "aggressive": "Aggressive (Always Recover)"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "stopped": "Stopped",
+          "buffering": "Buffering",
+          "playing": "Playing"
+        }
+      },
+      "current_key": {
+        "name": "Current key"
+      },
+      "buffer_health": {
+        "name": "Buffer health"
+      }
+    },
+    "switch": {
+      "nighttime_mode": {
+        "name": "Nighttime dynamic clamping"
+      },
+      "night_high_shelf": {
+        "name": "Nighttime high-shelf roll-off"
+      }
+    },
+    "select": {
+      "dynamic_mode": {
+        "name": "Dynamic mode",
+        "state": {
+          "daytime": "Daytime",
+          "nighttime": "Nighttime"
+        }
+      },
+      "character": {
+        "name": "Character",
+        "state": {
+          "nocturne": "Nocturne",
+          "prelude": "Prelude",
+          "reverie": "Reverie"
+        }
+      },
+      "watchdog_mode": {
+        "name": "Watchdog mode",
+        "state": {
+          "strict": "Strict",
+          "aggressive": "Aggressive"
+        }
+      }
+    },
+    "number": {
+      "volume_level": {
+        "name": "Volume"
+      },
+      "tempo_bpm": {
+        "name": "Tempo"
+      },
+      "sustain_resonance": {
+        "name": "Sustain resonance"
+      },
+      "brightness": {
+        "name": "Hammer brightness"
+      },
+      "phrase_seconds": {
+        "name": "Phrase length"
+      }
+    },
+    "button": {
+      "play_pause": {
+        "name": "Play or stop"
+      },
+      "next_phrase": {
+        "name": "Next phrase"
+      },
+      "stop_all": {
+        "name": "Stop all"
+      }
+    }
+  },
+  "services": {
+    "play": {
+      "name": "Play procedural classical piano",
+      "description": "Wake the Aether Piano pure-NumPy classical piano engine and stream live original solo piano phrases to target speakers.",
+      "fields": {
+        "dynamic_mode": {
+          "name": "Dynamic mode",
+          "description": "Daytime natural phrase swells or Nighttime peak clamping."
+        },
+        "character": {
+          "name": "Musical character",
+          "description": "Nocturne (lyrical), Prelude (arpeggiated), or Reverie (spacious)."
+        },
+        "tempo_bpm": {
+          "name": "Tempo (BPM)",
+          "description": "Expressive phrasing tempo from 44 to 108 BPM."
+        },
+        "volume_level": {
+          "name": "Speaker volume (%)",
+          "description": "Optional speaker volume percentage (0 to 100) applied on start."
+        },
+        "duration_minutes": {
+          "name": "Auto-stop timer",
+          "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720)."
+        },
+        "fade_in_seconds": {
+          "name": "Fade-in duration",
+          "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12)."
+        },
+        "watchdog_mode": {
+          "name": "Watchdog mode",
+          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+        }
+      }
+    },
+    "random": {
+      "name": "Play one-time random recital",
+      "description": "Start a one-time randomized solo classical piano recital across personas, tempo, resonance, and hammer voicing that reverts to saved settings on stop.",
+      "fields": {
+        "dynamic_mode": {
+          "name": "Dynamic mode",
+          "description": "Optional Daytime or Nighttime dynamic mode override for this random session."
+        },
+        "volume_level": {
+          "name": "Speaker volume (%)",
+          "description": "Optional speaker volume percentage (0 to 100) applied on start."
+        },
+        "duration_minutes": {
+          "name": "Auto-stop timer",
+          "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720)."
+        },
+        "fade_in_seconds": {
+          "name": "Fade-in duration",
+          "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12)."
+        },
+        "watchdog_mode": {
+          "name": "Watchdog mode",
+          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+        }
+      }
+    },
+    "stop": {
+      "name": "Stop classical piano stream",
+      "description": "Smoothly fade out and stop Aether Piano playback on target or all active speakers.",
+      "fields": {
+        "fade_out_seconds": {
+          "name": "Fade-out duration",
+          "description": "Smooth cosine fade-out duration in seconds (0 to 20)."
+        }
+      }
+    },
+    "set_dynamics": {
+      "name": "Set dynamic mode",
+      "description": "Switch live between Daytime natural piano dynamics and Nighttime peak clamping without interrupting active streams.",
+      "fields": {
+        "dynamic_mode": {
+          "name": "Dynamic mode",
+          "description": "Daytime natural phrase swells or Nighttime peak clamping."
+        },
+        "night_high_shelf": {
+          "name": "Nighttime high-shelf roll-off",
+          "description": "Enable gentle high-frequency warmth roll-off while Nighttime mode is active."
+        }
+      }
+    }
+  }
+}

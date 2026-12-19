@@ -1,0 +1,28 @@
+{
+  "domain": "aether_piano",
+  "name": "Aether Piano",
+  "after_dependencies": [
+    "network"
+  ],
+  "categories": [
+    "helpers"
+  ],
+  "codeowners": [
+    "@neural-tinker"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "lovelace"
+  ],
+  "documentation": "https://github.com/neural-tinker/aether-piano",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/neural-tinker/aether-piano/issues",
+  "requirements": [
+    "numpy>=1.26.0"
+  ],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

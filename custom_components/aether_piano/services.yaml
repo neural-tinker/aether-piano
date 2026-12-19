@@ -1,0 +1,29 @@
+stop:
+  name: "Stop classical piano stream"
+  description: "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy."
+  target:
+    entity:
+      domain: "media_player"
+  fields:
+    fade_out_seconds:
+      name: "Fade-out duration"
+      description: "Smooth cosine fade-out duration in seconds (0 to 20)."
+      required: false
+      default: 2.0
+      example: 2.0
+      selector:
+        number:
+          min: 0.0
+          max: 20.0
+          step: 0.5
+          unit_of_measurement: "s"
+          mode: "slider"
+play:
+  name: "Play"
+  description: "Execute the aether_piano.play action."
+random:
+  name: "Random"
+  description: "Execute the aether_piano.random action."
+set_dynamics:
+  name: "Set dynamics"
+  description: "Execute the aether_piano.set_dynamics action."
