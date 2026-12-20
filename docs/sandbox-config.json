@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Piano",
   "card_description": "Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "github_owner": "neural-tinker",
   "repo_name": "aether-piano",
   "repo_url": "https://github.com/neural-tinker/aether-piano",
@@ -41,38 +41,102 @@
         "supported_features": 152463
       }
     },
-    "media_player.bedroom_speaker": {
-      "state": "idle",
+    "sensor.aether_piano_status": {
+      "state": "42.5",
       "attributes": {
-        "friendly_name": "Bedroom Speaker",
-        "icon": "mdi:speaker-wireless",
-        "volume_level": 0.3,
-        "supported_features": 152463
+        "friendly_name": "Aether Piano Status",
+        "unit_of_measurement": "W"
       }
     }
   },
   "services": {
-    "play": {
-      "name": "Start classical piano stream",
-      "description": "Start procedural solo classical piano streaming on target media_player speakers."
-    },
-    "random": {
-      "name": "Start one-time random recital",
-      "description": "Start an ephemeral randomized recital that reverts to saved settings when stopped."
+    "start": {
+      "name": "Start classical piano recital",
+      "description": "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s).",
+      "target": {
+        "entity": [
+          {
+            "domain": [
+              "media_player"
+            ]
+          }
+        ]
+      },
+      "fields": {
+        "preset": {
+          "name": "Preset",
+          "description": "Saved recital preset to play (defaults to Default when omitted).",
+          "required": false,
+          "default": "Default",
+          "example": "Default",
+          "selector": {
+            "select": {
+              "options": [
+                "Default"
+              ],
+              "custom_value": true
+            }
+          }
+        },
+        "duration_minutes": {
+          "name": "Auto-stop timer",
+          "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
+          "required": false,
+          "default": 0,
+          "example": 0,
+          "selector": {
+            "number": {
+              "min": 0,
+              "max": 720,
+              "step": 5,
+              "unit_of_measurement": "min",
+              "mode": "box"
+            }
+          }
+        }
+      }
     },
     "stop": {
       "name": "Stop classical piano stream",
-      "description": "Smoothly fade out and stop playback and return the engine to 0% CPU dormancy."
+      "description": "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy.",
+      "target": {
+        "entity": {
+          "domain": "media_player"
+        }
+      },
+      "fields": {
+        "fade_out_seconds": {
+          "name": "Fade-out duration",
+          "description": "Smooth cosine fade-out duration in seconds (0 to 20).",
+          "required": false,
+          "default": 2,
+          "example": 2,
+          "selector": {
+            "number": {
+              "min": 0,
+              "max": 20,
+              "step": 0.5,
+              "unit_of_measurement": "s",
+              "mode": "slider"
+            }
+          }
+        }
+      }
+    },
+    "random": {
+      "name": "Random",
+      "description": "Execute the aether_piano.random action."
     },
     "set_dynamics": {
-      "name": "Switch Daytime / Nighttime dynamics",
-      "description": "Toggle between Daytime Natural dynamics and Nighttime peak clamping live."
+      "name": "Set dynamics",
+      "description": "Execute the aether_piano.set_dynamics action."
     }
   },
   "ws_commands": [
     "aether_piano/get_state",
     "aether_piano/subscribe",
-    "aether_piano/mutate"
+    "aether_piano/mutate",
+    "aether_piano/household_users"
   ],
   "initial_integration_state": {
     "revision": 1,
@@ -86,7 +150,82 @@
       "is_broadcasting": false,
       "is_buffering": false,
       "random_mode_active": false,
-      "session_seed": 2139802984,
+      "presets": [
+        {
+          "id": "default",
+          "name": "Default",
+          "builtin": true,
+          "updated_at": 0,
+          "settings": {
+            "character": "nocturne",
+            "characters": [
+              "nocturne"
+            ],
+            "character_weights": {
+              "nocturne": 60,
+              "prelude": 25,
+              "reverie": 15
+            },
+            "tempo_bpm": 68,
+            "sustain_resonance": 55,
+            "brightness": 58,
+            "dynamic_mode": "daytime",
+            "night_high_shelf": true,
+            "phrase_seconds": 40
+          }
+        },
+        {
+          "id": "evening_salon",
+          "name": "Evening Salon",
+          "builtin": false,
+          "updated_at": 1766188800000,
+          "settings": {
+            "character": "reverie",
+            "characters": [
+              "nocturne",
+              "reverie"
+            ],
+            "character_weights": {
+              "nocturne": 55,
+              "prelude": 0,
+              "reverie": 45
+            },
+            "tempo_bpm": 62,
+            "sustain_resonance": 72,
+            "brightness": 48,
+            "dynamic_mode": "daytime",
+            "night_high_shelf": true,
+            "phrase_seconds": 48
+          }
+        },
+        {
+          "id": "midnight_felt",
+          "name": "Midnight Felt",
+          "builtin": false,
+          "updated_at": 1766188800000,
+          "settings": {
+            "character": "nocturne",
+            "characters": [
+              "nocturne"
+            ],
+            "character_weights": {
+              "nocturne": 100,
+              "prelude": 0,
+              "reverie": 0
+            },
+            "tempo_bpm": 54,
+            "sustain_resonance": 34,
+            "brightness": 28,
+            "dynamic_mode": "nighttime",
+            "night_high_shelf": true,
+            "phrase_seconds": 52
+          }
+        }
+      ],
+      "active_preset_id": "default",
+      "active_preset_name": "Default",
+      "active_preset_modified": false,
+      "session_seed": 231689306,
       "target_speakers": [],
       "active_speakers": [],
       "subscriber_count": 0,

@@ -4,6 +4,12 @@ All notable changes to **Aether Piano** (`aether-piano` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-20
+
+- **Savable 4-Section Recital Presets:** Added the interactive Recital Preset toolbar (`Default` read-only preset + Save/Overwrite, Save New, Rename, and Delete actions persisted in `.storage/aether_piano`), Top-Layer `MODAL-*` Save/Rename Preset dialog, and live-updating `select.aether_piano_preset` entity.
+- **Streamlined `aether_piano.start` Automation Service:** Replaced `aether_piano.play` with a streamlined `aether_piano.start` service supporting `target` speakers/areas/devices, a dynamic `preset` selector synced with saved presets, and optional `duration_minutes`.
+- **Interactive Sandbox & Showcase Refresh:** Upgraded the offline GitHub Pages live demo (`docs/`) with full Recital Preset CRUD and `aether_piano.start` support, and refreshed the feature showcase GIF (`dist/aether-piano-story.gif`).
+
 ## [1.0.0] - 2026-12-19
 
 - Initial public HACS & Home Assistant Marketplace release (`v1.0.0`) of **Aether Piano** (`aether_piano` / `custom:aether-piano`).

@@ -6,13 +6,17 @@ from enum import StrEnum
 from typing import Any, Final
 
 DOMAIN: Final = "aether_piano"
-VERSION: Final = "1.0.0"
+VERSION: Final = "1.0.1"
 CARD_SLUG: Final = "aether-piano"
 STATION_TITLE: Final = "Aether Piano"
 
 STORAGE_VERSION: Final = 1
 STORAGE_KEY: Final = "aether_piano"
 MAX_CARD_SETTINGS_ENTRIES: Final = 128
+MAX_PRESETS: Final = 64
+MAX_PRESET_NAME_LENGTH: Final = 48
+DEFAULT_PRESET_ID: Final = "default"
+DEFAULT_PRESET_NAME: Final = "Default"
 
 STATIC_URL_BASE: Final = "/aether_piano_static"
 FRONTEND_SCRIPT_URL: Final = f"{STATIC_URL_BASE}/{CARD_SLUG}.js?v={VERSION}"
@@ -171,6 +175,38 @@ DEFAULT_GLOBAL_SETTINGS: Final[dict[str, Any]] = {
     "admin_control_only": False,
 }
 
+PRESET_PIANO_KEYS: Final[tuple[str, ...]] = (
+    CONF_CHARACTER,
+    CONF_CHARACTERS,
+    CONF_CHARACTER_WEIGHTS,
+    CONF_TEMPO_BPM,
+    CONF_SUSTAIN_RESONANCE,
+    CONF_BRIGHTNESS,
+    CONF_DYNAMIC_MODE,
+    CONF_NIGHT_HIGH_SHELF,
+    CONF_PHRASE_SECONDS,
+)
+
+DEFAULT_PRESET_SETTINGS: Final[dict[str, Any]] = {
+    CONF_CHARACTER: DEFAULT_CHARACTER,
+    CONF_CHARACTERS: list(DEFAULT_CHARACTERS),
+    CONF_CHARACTER_WEIGHTS: dict(DEFAULT_CHARACTER_WEIGHTS),
+    CONF_TEMPO_BPM: DEFAULT_TEMPO_BPM,
+    CONF_SUSTAIN_RESONANCE: DEFAULT_SUSTAIN_RESONANCE,
+    CONF_BRIGHTNESS: DEFAULT_BRIGHTNESS,
+    CONF_DYNAMIC_MODE: DEFAULT_DYNAMIC_MODE,
+    CONF_NIGHT_HIGH_SHELF: DEFAULT_NIGHT_HIGH_SHELF,
+    CONF_PHRASE_SECONDS: DEFAULT_PHRASE_SECONDS,
+}
+
+DEFAULT_PRESET_ENTRY: Final[dict[str, Any]] = {
+    "id": DEFAULT_PRESET_ID,
+    "name": DEFAULT_PRESET_NAME,
+    "builtin": True,
+    "updated_at": 0,
+    "settings": dict(DEFAULT_PRESET_SETTINGS),
+}
+
 DEFAULT_PIANO_SETTINGS: Final[dict[str, Any]] = {
     CONF_TARGET_SPEAKERS: [],
     CONF_VOLUME_LEVEL: DEFAULT_VOLUME_LEVEL,
@@ -191,11 +227,12 @@ DEFAULT_PIANO_SETTINGS: Final[dict[str, Any]] = {
 }
 
 # Service Names & Attributes
-SERVICE_PLAY: Final = "play"
+SERVICE_START: Final = "start"
 SERVICE_RANDOM: Final = "random"
 SERVICE_STOP: Final = "stop"
 SERVICE_SET_DYNAMICS: Final = "set_dynamics"
 
+ATTR_PRESET: Final = "preset"
 ATTR_DYNAMIC_MODE: Final = "dynamic_mode"
 ATTR_NIGHT_HIGH_SHELF: Final = "night_high_shelf"
 ATTR_CHARACTER: Final = "character"
@@ -206,113 +243,83 @@ ATTR_FADE_IN_SECONDS: Final = "fade_in_seconds"
 ATTR_FADE_OUT_SECONDS: Final = "fade_out_seconds"
 ATTR_WATCHDOG_MODE: Final = "watchdog_mode"
 
-PLAY_UI_DESCRIPTION: Final[dict[str, Any]] = {
-    "name": "Play procedural classical piano",
-    "description": (
-        "Wake the Aether Piano pure-NumPy classical piano engine and stream live "
-        "original solo piano phrases to target media_player speakers."
-    ),
+# Literal UI Service Schemas for `async_set_service_schema` (auto-extracted into services.yaml on `/ha publish`)
+START_UI_DESCRIPTION: Final[dict[str, Any]] = {
+    "name": "Start classical piano recital",
+    "description": "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s).",
     "target": {
-        "entity": {
-            "domain": "media_player",
-        }
+        "entity": [
+            {
+                "domain": ["media_player"],
+            }
+        ]
     },
     "fields": {
-        ATTR_DYNAMIC_MODE: {
-            "name": "Dynamic mode",
-            "description": "Daytime natural phrase swells or Nighttime peak clamping.",
+        "preset": {
+            "name": "Preset",
+            "description": "Saved recital preset to play (defaults to Default when omitted).",
             "required": False,
-            "example": "daytime",
+            "default": "Default",
+            "example": "Default",
             "selector": {
                 "select": {
-                    "options": DYNAMIC_MODE_OPTIONS,
+                    "options": ["Default"],
+                    "custom_value": True,
                 }
             },
         },
-        ATTR_CHARACTER: {
-            "name": "Musical character",
-            "description": "Nocturne (lyrical), Prelude (arpeggiated), or Reverie (spacious).",
-            "required": False,
-            "example": "nocturne",
-            "selector": {
-                "select": {
-                    "options": CHARACTER_OPTIONS,
-                }
-            },
-        },
-        ATTR_TEMPO_BPM: {
-            "name": "Tempo (BPM)",
-            "description": "Expressive phrasing tempo from 44 to 108 BPM.",
-            "required": False,
-            "example": 68,
-            "selector": {
-                "number": {
-                    "min": MIN_TEMPO_BPM,
-                    "max": MAX_TEMPO_BPM,
-                    "step": 1,
-                    "unit_of_measurement": "BPM",
-                    "mode": "slider",
-                }
-            },
-        },
-        ATTR_VOLUME_LEVEL: {
-            "name": "Speaker volume (%)",
-            "description": "Optional speaker volume percentage (0 to 100) applied on start.",
-            "required": False,
-            "example": 45,
-            "selector": {
-                "number": {
-                    "min": MIN_VOLUME_LEVEL,
-                    "max": MAX_VOLUME_LEVEL,
-                    "step": 1,
-                    "unit_of_measurement": "%",
-                    "mode": "slider",
-                }
-            },
-        },
-        ATTR_DURATION_MINUTES: {
+        "duration_minutes": {
             "name": "Auto-stop timer",
-            "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720).",
+            "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
             "required": False,
+            "default": 0,
             "example": 0,
             "selector": {
                 "number": {
                     "min": 0,
-                    "max": MAX_DURATION_MINUTES,
-                    "step": 15,
+                    "max": 720,
+                    "step": 5,
                     "unit_of_measurement": "min",
                     "mode": "box",
                 }
             },
         },
-        ATTR_FADE_IN_SECONDS: {
-            "name": "Fade-in duration",
-            "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12).",
-            "required": False,
-            "example": DEFAULT_FADE_IN_SECONDS,
-            "selector": {
-                "number": {
-                    "min": MIN_FADE_IN_SECONDS,
-                    "max": MAX_FADE_IN_SECONDS,
-                    "step": 1,
-                    "unit_of_measurement": "s",
-                    "mode": "slider",
-                }
-            },
-        },
-        ATTR_WATCHDOG_MODE: {
-            "name": "Watchdog mode",
-            "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped).",
-            "required": False,
-            "example": DEFAULT_WATCHDOG_MODE,
-            "selector": {
-                "select": {
-                    "options": WATCHDOG_MODE_OPTIONS,
-                }
-            },
-        },
     },
 }
+
+
+def build_start_ui_description(
+    preset_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return a fresh `START_UI_DESCRIPTION` populated with all currently saved preset names."""
+    options: list[str] = []
+    for raw in preset_names or [DEFAULT_PRESET_NAME]:
+        clean = str(raw or "").strip()
+        if clean and clean not in options:
+            options.append(clean)
+    if DEFAULT_PRESET_NAME not in options:
+        options.insert(0, DEFAULT_PRESET_NAME)
+    return {
+        "name": START_UI_DESCRIPTION["name"],
+        "description": START_UI_DESCRIPTION["description"],
+        "target": START_UI_DESCRIPTION["target"],
+        "fields": {
+            "preset": {
+                "name": "Preset",
+                "description": "Saved recital preset to play (defaults to Default when omitted).",
+                "required": False,
+                "default": DEFAULT_PRESET_NAME,
+                "example": DEFAULT_PRESET_NAME,
+                "selector": {
+                    "select": {
+                        "options": options,
+                        "custom_value": True,
+                    }
+                },
+            },
+            "duration_minutes": START_UI_DESCRIPTION["fields"]["duration_minutes"],
+        },
+    }
 
 STOP_UI_DESCRIPTION: Final[dict[str, Any]] = {
     "name": "Stop classical piano stream",

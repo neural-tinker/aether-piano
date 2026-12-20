@@ -19,6 +19,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.storage import STORAGE_DIR, Store
 
 from .broadcast import PianoBroadcastManager
@@ -50,7 +51,11 @@ from .const import (
     DEFAULT_CHARACTER,
     DEFAULT_GLOBAL_SETTINGS,
     DEFAULT_PIANO_SETTINGS,
+    DEFAULT_PRESET_ID,
+    DEFAULT_PRESET_NAME,
+    DEFAULT_PRESET_SETTINGS,
     DEFAULT_STOP_FADE_SECONDS,
+    DOMAIN,
     DYNAMIC_MODE_OPTIONS,
     DynamicMode,
     MAX_BRIGHTNESS,
@@ -59,6 +64,8 @@ from .const import (
     MAX_FADE_OUT_MINUTES,
     MAX_MAX_SUBSCRIBERS,
     MAX_PHRASE_SECONDS,
+    MAX_PRESET_NAME_LENGTH,
+    MAX_PRESETS,
     MAX_PREVIEW_CACHE_ENTRIES,
     MAX_SUSTAIN_RESONANCE,
     MAX_TEMPO_BPM,
@@ -73,16 +80,20 @@ from .const import (
     MIN_TEMPO_BPM,
     MIN_VOLUME_LEVEL,
     MIN_WATCHDOG_RETRIES,
+    PRESET_PIANO_KEYS,
     PREVIEW_DURATION_SECONDS,
     PREVIEW_SIGN_EXPIRATION_SECONDS,
+    SERVICE_START,
     STORAGE_KEY,
     STORAGE_VERSION,
     WATCHDOG_MODE_OPTIONS,
+    build_start_ui_description,
 )
 from .piano_synth import build_preview_wav_bytes
 from .watchdog import PianoSpeakerWatchdog
 
 SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_:-]+")
+PRESET_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 def _now_ms() -> int:
@@ -92,6 +103,31 @@ def _now_ms() -> int:
 def _sanitize_slot_id(raw: Any, fallback: str = "default") -> str:
     cleaned = SAFE_ID_RE.sub("_", str(raw or "").strip())[:80]
     return cleaned if cleaned else fallback
+
+
+def _clean_preset_name(raw_name: Any) -> str:
+    """Validate and normalize a user-supplied preset display name."""
+    cleaned = " ".join(str(raw_name or "").strip().split())
+    if not cleaned:
+        raise ValueError("Preset name cannot be empty.")
+    if len(cleaned) > MAX_PRESET_NAME_LENGTH:
+        raise ValueError(
+            f"Preset name must be {MAX_PRESET_NAME_LENGTH} characters or fewer."
+        )
+    return cleaned
+
+
+def _generate_preset_id(name: str, existing_ids: set[str]) -> str:
+    """Create a deterministic collision-free preset ID from a display name."""
+    slug = PRESET_SLUG_RE.sub("_", name.strip().lower()).strip("_")[:36] or "custom"
+    base_id = f"preset_{slug}"
+    if base_id not in existing_ids and base_id != DEFAULT_PRESET_ID:
+        return base_id
+    for _ in range(16):
+        cand = f"{base_id}_{secrets.token_hex(2)}"
+        if cand not in existing_ids and cand != DEFAULT_PRESET_ID:
+            return cand
+    return f"preset_{secrets.token_hex(6)}"
 
 
 def _normalize_speaker_list(raw: Any) -> list[str]:
@@ -212,6 +248,109 @@ def _normalize_piano_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def _extract_preset_piano_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract normalized 4-section recital settings for a saved preset."""
+    normalized = _normalize_piano_settings(raw)
+    return {key: copy.deepcopy(normalized[key]) for key in PRESET_PIANO_KEYS}
+
+
+def _build_default_preset_entry() -> dict[str, Any]:
+    """Build the immutable, undeletable factory Default recital preset entry."""
+    return {
+        "id": DEFAULT_PRESET_ID,
+        "name": DEFAULT_PRESET_NAME,
+        "builtin": True,
+        "updated_at": 0,
+        "settings": _extract_preset_piano_settings(DEFAULT_PRESET_SETTINGS),
+    }
+
+
+def _preset_piano_matches(
+    piano_a: dict[str, Any] | None,
+    piano_b: dict[str, Any] | None,
+) -> bool:
+    """Return True when two piano dicts represent the same active 4-section solo recital."""
+    a = _extract_preset_piano_settings(piano_a)
+    b = _extract_preset_piano_settings(piano_b)
+
+    a_chars = list(a[CONF_CHARACTERS])
+    b_chars = list(b[CONF_CHARACTERS])
+    if a_chars != b_chars:
+        return False
+    if len(a_chars) > 1:
+        for char_key in a_chars:
+            a_w = float(a[CONF_CHARACTER_WEIGHTS].get(char_key, 0.0))
+            b_w = float(b[CONF_CHARACTER_WEIGHTS].get(char_key, 0.0))
+            if abs(a_w - b_w) > 0.5:
+                return False
+
+    if int(a[CONF_TEMPO_BPM]) != int(b[CONF_TEMPO_BPM]):
+        return False
+    if abs(float(a[CONF_SUSTAIN_RESONANCE]) - float(b[CONF_SUSTAIN_RESONANCE])) > 0.05:
+        return False
+    if abs(float(a[CONF_BRIGHTNESS]) - float(b[CONF_BRIGHTNESS])) > 0.05:
+        return False
+    if a[CONF_DYNAMIC_MODE] != b[CONF_DYNAMIC_MODE]:
+        return False
+    if a[CONF_DYNAMIC_MODE] == DynamicMode.NIGHTTIME.value:
+        if bool(a[CONF_NIGHT_HIGH_SHELF]) != bool(b[CONF_NIGHT_HIGH_SHELF]):
+            return False
+    if abs(float(a[CONF_PHRASE_SECONDS]) - float(b[CONF_PHRASE_SECONDS])) > 0.05:
+        return False
+    return True
+
+
+def _normalize_presets_list(raw_list: Any) -> list[dict[str, Any]]:
+    """Normalize persisted presets, guaranteeing the read-only factory Default preset first."""
+    default_entry = _build_default_preset_entry()
+    presets: list[dict[str, Any]] = [default_entry]
+    seen_ids: set[str] = {DEFAULT_PRESET_ID}
+    seen_names: set[str] = {DEFAULT_PRESET_NAME.lower()}
+
+    if not isinstance(raw_list, list):
+        return presets
+
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        if len(presets) >= MAX_PRESETS:
+            break
+        raw_id = _sanitize_slot_id(item.get("id"), "")
+        if (
+            not raw_id
+            or raw_id.lower() == DEFAULT_PRESET_ID
+            or item.get("builtin") is True
+        ):
+            continue
+        try:
+            clean_name = _clean_preset_name(item.get("name"))
+        except ValueError:
+            continue
+        name_lower = clean_name.lower()
+        if name_lower in seen_names:
+            continue
+        preset_id = (
+            raw_id
+            if raw_id not in seen_ids
+            else _generate_preset_id(clean_name, seen_ids)
+        )
+        seen_ids.add(preset_id)
+        seen_names.add(name_lower)
+        raw_settings = item.get("settings")
+        presets.append(
+            {
+                "id": preset_id,
+                "name": clean_name,
+                "builtin": False,
+                "updated_at": int(item.get("updated_at") or _now_ms()),
+                "settings": _extract_preset_piano_settings(
+                    raw_settings if isinstance(raw_settings, dict) else None
+                ),
+            }
+        )
+    return presets
+
+
 def _normalize_card_settings_map(raw_map: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_map, dict):
         return {}
@@ -280,6 +419,8 @@ class AetherPianoCoordinator:
             "revision": 1,
             "global_settings": dict(DEFAULT_GLOBAL_SETTINGS),
             "piano_settings": dict(DEFAULT_PIANO_SETTINGS),
+            "presets": [_build_default_preset_entry()],
+            "active_preset_id": DEFAULT_PRESET_ID,
             "card_settings": {},
             "processed_ops": [],
         }
@@ -386,6 +527,65 @@ class AetherPianoCoordinator:
         merged.update(self._effective_piano_settings())
         return merged
 
+    @callback
+    def refresh_start_service_schema(self) -> None:
+        """Synchronize `aether_piano.start` preset dropdown options with saved presets."""
+        with suppress(Exception):
+            if self.hass.services.has_service(DOMAIN, SERVICE_START):
+                async_set_service_schema(
+                    self.hass,
+                    DOMAIN,
+                    SERVICE_START,
+                    build_start_ui_description(self.preset_names),
+                )
+
+    @property
+    def presets(self) -> list[dict[str, Any]]:
+        """Return a deep copy of all presets (undeletable factory Default always first)."""
+        raw = self._data.get("presets")
+        normalized = _normalize_presets_list(raw)
+        return copy.deepcopy(normalized)
+
+    @property
+    def preset_names(self) -> list[str]:
+        """Return ordered display names of all presets."""
+        return [str(item["name"]) for item in self.presets]
+
+    @property
+    def active_preset_id(self) -> str:
+        """Return the currently selected preset ID (falling back to `default`)."""
+        cand = str(self._data.get("active_preset_id") or DEFAULT_PRESET_ID).strip()
+        for item in self._data.get("presets") or []:
+            if isinstance(item, dict) and item.get("id") == cand:
+                return cand
+        return DEFAULT_PRESET_ID
+
+    def get_active_preset_entry(self) -> dict[str, Any]:
+        """Return the active preset dictionary (always valid, falling back to `Default`)."""
+        active_id = self.active_preset_id
+        for item in self.presets:
+            if item["id"] == active_id:
+                return item
+        return _build_default_preset_entry()
+
+    def resolve_preset(self, identifier: str | None) -> dict[str, Any] | None:
+        """Resolve a preset by exact ID, case-insensitive ID, or case-insensitive display name."""
+        query = str(identifier or "").strip()
+        if not query:
+            return None
+        q_lower = query.lower()
+        all_presets = self.presets
+        for item in all_presets:
+            if item["id"] == query:
+                return item
+        for item in all_presets:
+            if (
+                str(item["id"]).lower() == q_lower
+                or str(item["name"]).lower() == q_lower
+            ):
+                return item
+        return None
+
     async def async_load(self) -> None:
         """Load persisted `.storage/aether_piano` settings once."""
         if self._loaded:
@@ -406,6 +606,16 @@ class AetherPianoCoordinator:
                             stored["global_settings"]["admin_control_only"]
                         )
                 p_settings = _normalize_piano_settings(stored.get("piano_settings"))
+                presets = _normalize_presets_list(stored.get("presets"))
+                valid_preset_ids = {str(p["id"]) for p in presets}
+                raw_active_id = str(
+                    stored.get("active_preset_id") or DEFAULT_PRESET_ID
+                ).strip()
+                active_preset_id = (
+                    raw_active_id
+                    if raw_active_id in valid_preset_ids
+                    else DEFAULT_PRESET_ID
+                )
                 card_settings = _normalize_card_settings_map(
                     stored.get("card_settings")
                 )
@@ -420,12 +630,19 @@ class AetherPianoCoordinator:
                     "revision": int(stored.get("revision") or 1),
                     "global_settings": g_settings,
                     "piano_settings": p_settings,
+                    "presets": presets,
+                    "active_preset_id": active_preset_id,
                     "card_settings": card_settings,
                     "processed_ops": list(self._processed_ops),
                 }
+            else:
+                self._data["presets"] = [_build_default_preset_entry()]
+                self._data["active_preset_id"] = DEFAULT_PRESET_ID
             if self.entry is not None:
                 self.attach_entry(self.entry)
             self._loaded = True
+
+        self.refresh_start_service_schema()
 
     def _discover_fallback_speakers(self) -> list[str]:
         """Return saved target speakers, or first available `media_player.*` if none saved."""
@@ -439,42 +656,271 @@ class AetherPianoCoordinator:
         )
         return [all_mp[0]] if all_mp else []
 
-    async def async_play(
+    async def async_select_preset(self, identifier: str) -> dict[str, Any]:
+        """Select a saved preset by ID or display name and apply its 4-section recital settings."""
+        await self.async_load()
+        resolved = self.resolve_preset(identifier)
+        if resolved is None:
+            raise KeyError(f"Unknown preset '{identifier}'.")
+
+        async with self._lock:
+            merged = copy.deepcopy(self._data["piano_settings"])
+            preset_settings = _extract_preset_piano_settings(resolved.get("settings"))
+            merged.update(preset_settings)
+            self._data["piano_settings"] = _normalize_piano_settings(merged)
+            self._data["active_preset_id"] = str(resolved["id"])
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        self._random_override = None
+        if self.broadcaster.is_broadcasting:
+            self.broadcaster.update_params(self.build_current_piano_params())
+        self._notify_subscribers()
+        return self.get_active_preset_entry()
+
+    async def async_save_preset(
+        self,
+        *,
+        name: str | None = None,
+        preset_id: str | None = None,
+        settings_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new custom recital preset or overwrite an existing custom preset (Default is read-only)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        schema_changed = False
+        saved_entry: dict[str, Any] | None = None
+        recital_patched = False
+
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            base_settings = (
+                copy.deepcopy(self._random_override)
+                if self._random_override is not None and self.broadcaster.is_broadcasting
+                else copy.deepcopy(self._data["piano_settings"])
+            )
+            if isinstance(settings_override, dict):
+                filtered_override = {
+                    k: v
+                    for k, v in settings_override.items()
+                    if k in PRESET_PIANO_KEYS
+                }
+                if filtered_override:
+                    if (
+                        CONF_CHARACTER in filtered_override
+                        and CONF_CHARACTERS not in filtered_override
+                    ):
+                        c_val = str(filtered_override[CONF_CHARACTER])
+                        if c_val in CHARACTER_OPTIONS:
+                            filtered_override[CONF_CHARACTERS] = [c_val]
+                    base_settings.update(filtered_override)
+                    recital_patched = True
+
+            normalized_piano = _normalize_piano_settings(base_settings)
+            self._data["piano_settings"] = normalized_piano
+            recital_snapshot = _extract_preset_piano_settings(normalized_piano)
+
+            if target_id:
+                if target_id.lower() == DEFAULT_PRESET_ID:
+                    raise ValueError(
+                        "The Default preset is read-only; save as a new preset instead."
+                    )
+                found: dict[str, Any] | None = None
+                for item in presets:
+                    if item["id"] == target_id:
+                        found = item
+                        break
+                if found is None:
+                    raise KeyError(f"Preset '{target_id}' not found.")
+                if found.get("builtin"):
+                    raise ValueError(
+                        "The Default preset is read-only; save as a new preset instead."
+                    )
+
+                if name is not None and str(name).strip():
+                    clean_name = _clean_preset_name(name)
+                    if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+                        raise ValueError(
+                            f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+                        )
+                    for other in presets:
+                        if (
+                            other["id"] != target_id
+                            and str(other["name"]).lower() == clean_name.lower()
+                        ):
+                            raise ValueError(
+                                f"A preset named '{clean_name}' already exists."
+                            )
+                    if found["name"] != clean_name:
+                        found["name"] = clean_name
+                        schema_changed = True
+
+                found["settings"] = recital_snapshot
+                found["updated_at"] = _now_ms()
+                self._data["presets"] = presets
+                self._data["active_preset_id"] = found["id"]
+                saved_entry = copy.deepcopy(found)
+            else:
+                clean_name = _clean_preset_name(name)
+                if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+                    raise ValueError(
+                        f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+                    )
+                for existing in presets:
+                    if str(existing["name"]).lower() == clean_name.lower():
+                        raise ValueError(
+                            f"A preset named '{clean_name}' already exists."
+                        )
+                if len(presets) >= MAX_PRESETS:
+                    raise ValueError(
+                        f"Maximum of {MAX_PRESETS} presets reached; delete an unused preset first."
+                    )
+                existing_ids = {str(p["id"]) for p in presets}
+                new_id = _generate_preset_id(clean_name, existing_ids)
+                new_entry = {
+                    "id": new_id,
+                    "name": clean_name,
+                    "builtin": False,
+                    "updated_at": _now_ms(),
+                    "settings": recital_snapshot,
+                }
+                presets.append(new_entry)
+                self._data["presets"] = presets
+                self._data["active_preset_id"] = new_id
+                saved_entry = copy.deepcopy(new_entry)
+                schema_changed = True
+
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        if recital_patched or self._random_override is not None:
+            self._random_override = None
+            if self.broadcaster.is_broadcasting:
+                self.broadcaster.update_params(self.build_current_piano_params())
+
+        if schema_changed:
+            self.refresh_start_service_schema()
+        self._notify_subscribers()
+        assert saved_entry is not None
+        return saved_entry
+
+    async def async_rename_preset(
+        self, preset_id: str, new_name: str
+    ) -> dict[str, Any]:
+        """Rename a custom recital preset (protecting the built-in Default preset)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        if not target_id or target_id.lower() == DEFAULT_PRESET_ID:
+            raise ValueError("The Default preset cannot be renamed.")
+        clean_name = _clean_preset_name(new_name)
+        if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+            raise ValueError(
+                f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+            )
+
+        updated_entry: dict[str, Any] | None = None
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            target_entry: dict[str, Any] | None = None
+            for item in presets:
+                if item["id"] == target_id:
+                    target_entry = item
+                elif str(item["name"]).lower() == clean_name.lower():
+                    raise ValueError(
+                        f"A preset named '{clean_name}' already exists."
+                    )
+            if target_entry is None:
+                raise KeyError(f"Preset '{target_id}' not found.")
+            if target_entry.get("builtin"):
+                raise ValueError("The Default preset cannot be renamed.")
+
+            target_entry["name"] = clean_name
+            target_entry["updated_at"] = _now_ms()
+            self._data["presets"] = presets
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+            updated_entry = copy.deepcopy(target_entry)
+
+        self.refresh_start_service_schema()
+        self._notify_subscribers()
+        assert updated_entry is not None
+        return updated_entry
+
+    async def async_delete_preset(self, preset_id: str) -> str:
+        """Delete a custom recital preset (protecting Default and reverting to Default if active)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        if not target_id or target_id.lower() == DEFAULT_PRESET_ID:
+            raise ValueError("The Default preset cannot be deleted.")
+
+        reverted_to_default = False
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            remaining: list[dict[str, Any]] = []
+            deleted_found = False
+            for item in presets:
+                if item["id"] == target_id:
+                    if item.get("builtin"):
+                        raise ValueError("The Default preset cannot be deleted.")
+                    deleted_found = True
+                    continue
+                remaining.append(item)
+            if not deleted_found:
+                raise KeyError(f"Preset '{target_id}' not found.")
+
+            self._data["presets"] = remaining
+            if self._data.get("active_preset_id") == target_id:
+                self._data["active_preset_id"] = DEFAULT_PRESET_ID
+                default_recital = _build_default_preset_entry()["settings"]
+                merged = copy.deepcopy(self._data["piano_settings"])
+                merged.update(default_recital)
+                self._data["piano_settings"] = _normalize_piano_settings(merged)
+                reverted_to_default = True
+
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        if reverted_to_default:
+            self._random_override = None
+            if self.broadcaster.is_broadcasting:
+                self.broadcaster.update_params(self.build_current_piano_params())
+
+        self.refresh_start_service_schema()
+        self._notify_subscribers()
+        return target_id
+
+    async def async_start_station(
         self,
         entity_ids: list[str] | None = None,
         *,
-        dynamic_mode: str | None = None,
-        character: str | None = None,
-        characters: list[str] | None = None,
-        tempo_bpm: int | None = None,
-        volume_level: float | None = None,
+        preset: str | None = None,
         duration_minutes: int | None = None,
         fade_in_seconds: int | None = None,
         watchdog_mode: str | None = None,
     ) -> list[str]:
-        """Start procedural classical piano streaming on selected or saved speakers."""
+        """Start streaming using a named/ID preset (or current saved recital settings when omitted)."""
         await self.async_load()
-        self._random_override = None
-        updates: dict[str, Any] = {}
+        was_random = bool(
+            self._random_override is not None and self.broadcaster.is_broadcasting
+        )
+
+        preset_applied = False
+        if preset is not None and str(preset).strip():
+            resolved = self.resolve_preset(str(preset).strip())
+            if resolved is None:
+                raise HomeAssistantError(
+                    f"Unknown Aether Piano preset '{str(preset).strip()}'."
+                )
+            await self.async_select_preset(str(resolved["id"]))
+            preset_applied = True
+        else:
+            self._random_override = None
+
         explicit_targets = _normalize_speaker_list(entity_ids) if entity_ids else []
         if explicit_targets:
-            updates[CONF_TARGET_SPEAKERS] = explicit_targets
-        if dynamic_mode in DYNAMIC_MODE_OPTIONS:
-            updates[CONF_DYNAMIC_MODE] = dynamic_mode
-        if characters:
-            norm_chars = list(normalize_characters_list(characters, character or DEFAULT_CHARACTER))
-            updates[CONF_CHARACTERS] = norm_chars
-            updates[CONF_CHARACTER] = norm_chars[0]
-        elif character in CHARACTER_OPTIONS:
-            updates[CONF_CHARACTER] = character
-            updates[CONF_CHARACTERS] = [character]
-        if tempo_bpm is not None:
-            updates[CONF_TEMPO_BPM] = tempo_bpm
-        if volume_level is not None:
-            updates[CONF_VOLUME_LEVEL] = volume_level
-
-        if updates:
-            await self.async_update_piano_settings(updates, apply_volume_now=False)
+            await self.async_update_piano_settings(
+                {CONF_TARGET_SPEAKERS: explicit_targets}, apply_volume_now=False
+            )
 
         targets = explicit_targets or self._discover_fallback_speakers()
         if not targets:
@@ -490,17 +936,17 @@ class AetherPianoCoordinator:
         params = self.build_current_piano_params(
             new_seed=not self.broadcaster.is_broadcasting
         )
+        params_override: PianoParams | None = (
+            params
+            if (not self.broadcaster.is_broadcasting or was_random or preset_applied)
+            else None
+        )
         started = await self.watchdog.async_start_speakers(
             targets,
             duration_minutes=duration_minutes,
             fade_in_seconds=fade_in_seconds,
             watchdog_mode=watchdog_mode,
-            volume_percent=(
-                float(self._data["piano_settings"][CONF_VOLUME_LEVEL])
-                if volume_level is not None
-                else None
-            ),
-            params_override=params,
+            params_override=params_override,
         )
         self._ensure_pulse_timer()
         self._notify_subscribers()
@@ -609,7 +1055,7 @@ class AetherPianoCoordinator:
             self._ensure_pulse_timer()
             self._notify_subscribers()
             return "stopped"
-        await self.async_play()
+        await self.async_start_station()
         return "playing"
 
     async def async_next_phrase(self) -> None:
@@ -736,11 +1182,20 @@ class AetherPianoCoordinator:
         active_char = (
             self.broadcaster.current_character if is_bcast else chars[0]
         )
+        presets = self.presets
+        active_preset = self.get_active_preset_entry()
+        active_preset_modified = not _preset_piano_matches(
+            st, active_preset.get("settings")
+        )
         return {
             "status": playback_status,
             "is_broadcasting": is_bcast,
             "is_buffering": self.broadcaster.is_buffering,
             "random_mode_active": bool(self._random_override is not None and is_bcast),
+            "presets": presets,
+            "active_preset_id": active_preset["id"],
+            "active_preset_name": active_preset["name"],
+            "active_preset_modified": active_preset_modified,
             "session_seed": self._session_seed,
             "target_speakers": list(st.get(CONF_TARGET_SPEAKERS) or []),
             "active_speakers": active_speakers,
@@ -781,6 +1236,11 @@ class AetherPianoCoordinator:
             "piano": self.get_status_payload(),
         }
 
+    def _record_op_locked(self, op_id: str | None) -> None:
+        if op_id:
+            self._processed_ops.append(op_id)
+            self._data["processed_ops"] = list(self._processed_ops)
+
     async def async_mutate(
         self,
         *,
@@ -820,9 +1280,7 @@ class AetherPianoCoordinator:
                         payload["admin_control_only"]
                     )
                 self._data["revision"] = int(self._data["revision"]) + 1
-                if op_id:
-                    self._processed_ops.append(op_id)
-                    self._data["processed_ops"] = list(self._processed_ops)
+                self._record_op_locked(op_id)
                 await self._store.async_save(self._data)
             self._notify_subscribers()
 
@@ -855,11 +1313,67 @@ class AetherPianoCoordinator:
                     for old_key in oldest:
                         card_map.pop(old_key, None)
                 self._data["revision"] = int(self._data["revision"]) + 1
-                if op_id:
-                    self._processed_ops.append(op_id)
-                    self._data["processed_ops"] = list(self._processed_ops)
+                self._record_op_locked(op_id)
                 await self._store.async_save(self._data)
             self._notify_subscribers()
+
+        elif action == "select_preset":
+            if admin_control_only and not is_admin:
+                raise Unauthorized
+            raw_identifier = payload.get("preset_id") or payload.get("preset")
+            if not isinstance(raw_identifier, str) or not raw_identifier.strip():
+                raise ValueError("preset_id or preset name is required.")
+            selected = await self.async_select_preset(raw_identifier.strip())
+            meta["preset"] = selected
+            async with self._lock:
+                self._record_op_locked(op_id)
+                await self._store.async_save(self._data)
+
+        elif action == "save_preset":
+            if admin_control_only and not is_admin:
+                raise Unauthorized
+            raw_pid = payload.get("preset_id")
+            raw_name = payload.get("name")
+            raw_settings = payload.get("settings")
+            saved = await self.async_save_preset(
+                name=str(raw_name) if raw_name is not None else None,
+                preset_id=str(raw_pid).strip() if raw_pid else None,
+                settings_override=(
+                    dict(raw_settings) if isinstance(raw_settings, dict) else None
+                ),
+            )
+            meta["preset"] = saved
+            async with self._lock:
+                self._record_op_locked(op_id)
+                await self._store.async_save(self._data)
+
+        elif action == "rename_preset":
+            if admin_control_only and not is_admin:
+                raise Unauthorized
+            raw_pid = str(payload.get("preset_id") or "").strip()
+            raw_name = payload.get("name")
+            if not raw_pid:
+                raise ValueError("preset_id is required.")
+            renamed = await self.async_rename_preset(
+                raw_pid,
+                str(raw_name) if raw_name is not None else "",
+            )
+            meta["preset"] = renamed
+            async with self._lock:
+                self._record_op_locked(op_id)
+                await self._store.async_save(self._data)
+
+        elif action == "delete_preset":
+            if admin_control_only and not is_admin:
+                raise Unauthorized
+            raw_pid = str(payload.get("preset_id") or "").strip()
+            if not raw_pid:
+                raise ValueError("preset_id is required.")
+            deleted_id = await self.async_delete_preset(raw_pid)
+            meta["deleted_preset_id"] = deleted_id
+            async with self._lock:
+                self._record_op_locked(op_id)
+                await self._store.async_save(self._data)
 
         elif action in ("update_piano", "update_mixer"):
             if admin_control_only and not is_admin:
@@ -888,11 +1402,10 @@ class AetherPianoCoordinator:
             await self.async_update_piano_settings(filtered)
             if op_id:
                 async with self._lock:
-                    self._processed_ops.append(op_id)
-                    self._data["processed_ops"] = list(self._processed_ops)
+                    self._record_op_locked(op_id)
                     await self._store.async_save(self._data)
 
-        elif action in ("play", "start_speakers"):
+        elif action in ("start", "start_speakers", "play"):
             if admin_control_only and not is_admin:
                 raise Unauthorized
             raw_targets = payload.get("entity_ids") or payload.get("target_speakers")
@@ -903,14 +1416,24 @@ class AetherPianoCoordinator:
                 else None
             )
             try:
-                started = await self.async_play(
+                started = await self.async_start_station(
                     _normalize_speaker_list(raw_targets) if raw_targets else None,
-                    dynamic_mode=payload.get(CONF_DYNAMIC_MODE),
-                    character=payload.get(CONF_CHARACTER),
-                    characters=payload.get(CONF_CHARACTERS),
-                    tempo_bpm=payload.get(CONF_TEMPO_BPM),
-                    volume_level=payload.get(CONF_VOLUME_LEVEL),
+                    preset=(
+                        str(payload["preset"]).strip()
+                        if payload.get("preset")
+                        else None
+                    ),
                     duration_minutes=duration_val,
+                    fade_in_seconds=(
+                        int(payload["fade_in_seconds"])
+                        if payload.get("fade_in_seconds") is not None
+                        else None
+                    ),
+                    watchdog_mode=(
+                        str(payload["watchdog_mode"])
+                        if payload.get("watchdog_mode")
+                        else None
+                    ),
                 )
             except HomeAssistantError as err:
                 raise ValueError(str(err)) from err

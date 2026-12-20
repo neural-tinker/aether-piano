@@ -71,6 +71,9 @@
       }
     },
     "select": {
+      "preset": {
+        "name": "Preset"
+      },
       "dynamic_mode": {
         "name": "Dynamic mode",
         "state": {
@@ -124,37 +127,17 @@
     }
   },
   "services": {
-    "play": {
-      "name": "Play procedural classical piano",
-      "description": "Wake the Aether Piano pure-NumPy classical piano engine and stream live original solo piano phrases to target speakers.",
+    "start": {
+      "name": "Start classical piano recital",
+      "description": "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speakers.",
       "fields": {
-        "dynamic_mode": {
-          "name": "Dynamic mode",
-          "description": "Daytime natural phrase swells or Nighttime peak clamping."
-        },
-        "character": {
-          "name": "Musical character",
-          "description": "Nocturne (lyrical), Prelude (arpeggiated), or Reverie (spacious)."
-        },
-        "tempo_bpm": {
-          "name": "Tempo (BPM)",
-          "description": "Expressive phrasing tempo from 44 to 108 BPM."
-        },
-        "volume_level": {
-          "name": "Speaker volume (%)",
-          "description": "Optional speaker volume percentage (0 to 100) applied on start."
+        "preset": {
+          "name": "Preset",
+          "description": "Saved recital preset to play (defaults to Default when omitted)."
         },
         "duration_minutes": {
           "name": "Auto-stop timer",
-          "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720)."
-        },
-        "fade_in_seconds": {
-          "name": "Fade-in duration",
-          "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12)."
-        },
-        "watchdog_mode": {
-          "name": "Watchdog mode",
-          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+          "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes)."
         }
       }
     },

@@ -1,3 +1,35 @@
+start:
+  name: "Start classical piano recital"
+  description: "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s)."
+  target:
+    entity:
+      - domain:
+          - "media_player"
+  fields:
+    preset:
+      name: "Preset"
+      description: "Saved recital preset to play (defaults to Default when omitted)."
+      required: false
+      default: "Default"
+      example: "Default"
+      selector:
+        select:
+          options:
+            - "Default"
+          custom_value: true
+    duration_minutes:
+      name: "Auto-stop timer"
+      description: "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes)."
+      required: false
+      default: 0
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 720
+          step: 5
+          unit_of_measurement: "min"
+          mode: "box"
 stop:
   name: "Stop classical piano stream"
   description: "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy."
@@ -18,9 +50,6 @@ stop:
           step: 0.5
           unit_of_measurement: "s"
           mode: "slider"
-play:
-  name: "Play"
-  description: "Execute the aether_piano.play action."
 random:
   name: "Random"
   description: "Execute the aether_piano.random action."

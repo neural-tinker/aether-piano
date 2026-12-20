@@ -1,13 +1,13 @@
 /*!
  * Aether Piano (aether-piano)
- * @version 1.0.0
+ * @version 1.0.1
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
  * Bundled Lovelace card module for Home Assistant custom integration (HACS & HA Marketplace).
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 const CARD_TAG = "aether-piano";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_PREFIX = CARD_TAG.replace(/-/g, "_");
@@ -234,11 +234,62 @@ const DYNAMIC_PRESETS = Object.freeze([
   }),
 ]);
 
+const DEFAULT_PRESET_ID = "default";
+const DEFAULT_PRESET_NAME = "Default";
+
+const PRESET_PIANO_KEYS = Object.freeze([
+  "character",
+  "characters",
+  "character_weights",
+  "tempo_bpm",
+  "sustain_resonance",
+  "brightness",
+  "dynamic_mode",
+  "night_high_shelf",
+  "phrase_seconds",
+]);
+
+const DEFAULT_PRESET_SETTINGS = Object.freeze({
+  character: "nocturne",
+  characters: Object.freeze(["nocturne"]),
+  character_weights: Object.freeze({ nocturne: 60, prelude: 25, reverie: 15 }),
+  tempo_bpm: 68,
+  sustain_resonance: 55,
+  brightness: 58,
+  dynamic_mode: "daytime",
+  night_high_shelf: true,
+  phrase_seconds: 40,
+});
+
+const DEFAULT_PRESET_ENTRY = Object.freeze({
+  id: DEFAULT_PRESET_ID,
+  name: DEFAULT_PRESET_NAME,
+  builtin: true,
+  updated_at: 0,
+  settings: DEFAULT_PRESET_SETTINGS,
+});
+
 const DEFAULT_PIANO_STATE = Object.freeze({
   status: "stopped",
   is_broadcasting: false,
   is_buffering: false,
   random_mode_active: false,
+  presets: [
+    {
+      id: DEFAULT_PRESET_ID,
+      name: DEFAULT_PRESET_NAME,
+      builtin: true,
+      updated_at: 0,
+      settings: {
+        ...DEFAULT_PRESET_SETTINGS,
+        characters: ["nocturne"],
+        character_weights: { nocturne: 60, prelude: 25, reverie: 15 },
+      },
+    },
+  ],
+  active_preset_id: DEFAULT_PRESET_ID,
+  active_preset_name: DEFAULT_PRESET_NAME,
+  active_preset_modified: false,
   session_seed: 20261218,
   target_speakers: [],
   active_speakers: [],
@@ -657,6 +708,122 @@ function computeNormalizedPersonaShares(activeChars, weightsMap) {
     shares[k] = w <= 0 ? 0 : Math.round((w / sum) * 100);
   }
   return shares;
+}
+
+function extractPresetPianoSettings(source) {
+  const st = source && typeof source === "object" ? source : DEFAULT_PRESET_SETTINGS;
+  const chars = getActiveCharacters(st);
+  const weights = getNormalizedCharacterWeights(st);
+  const tempoBpm = Math.round(clampNum(st.tempo_bpm ?? 68, 44, 108));
+  const sustainResonance = Math.round(clampNum(st.sustain_resonance ?? 55, 0, 100) * 10) / 10;
+  const brightness = Math.round(clampNum(st.brightness ?? 58, 0, 100) * 10) / 10;
+  const isNight =
+    String(st.dynamic_mode || "").toLowerCase() === "nighttime" ||
+    Boolean(st.nighttime_enabled);
+  const dynamicMode = isNight ? "nighttime" : "daytime";
+  const nightHighShelf = st.night_high_shelf !== false;
+  const phraseSeconds = Math.round(clampNum(st.phrase_seconds ?? 40, 30, 60) * 10) / 10;
+
+  return {
+    character: chars[0],
+    characters: chars,
+    character_weights: weights,
+    tempo_bpm: tempoBpm,
+    sustain_resonance: sustainResonance,
+    brightness,
+    dynamic_mode: dynamicMode,
+    night_high_shelf: nightHighShelf,
+    phrase_seconds: phraseSeconds,
+  };
+}
+
+function buildDefaultPresetObject() {
+  return {
+    id: DEFAULT_PRESET_ID,
+    name: DEFAULT_PRESET_NAME,
+    builtin: true,
+    updated_at: 0,
+    settings: extractPresetPianoSettings(DEFAULT_PRESET_SETTINGS),
+  };
+}
+
+function normalizePresetsList(rawList) {
+  const out = [buildDefaultPresetObject()];
+  const seenIds = new Set([DEFAULT_PRESET_ID]);
+  const seenNames = new Set([DEFAULT_PRESET_NAME.toLowerCase()]);
+  if (!Array.isArray(rawList)) return out;
+
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const rawId = String(item.id || "").trim();
+    const rawName = String(item.name || "")
+      .trim()
+      .replace(/\s+/g, " ");
+    if (!rawId || !rawName) continue;
+    if (rawId.toLowerCase() === DEFAULT_PRESET_ID || item.builtin === true) continue;
+    const lowerName = rawName.toLowerCase();
+    if (seenIds.has(rawId) || seenNames.has(lowerName)) continue;
+    seenIds.add(rawId);
+    seenNames.add(lowerName);
+    out.push({
+      id: rawId,
+      name: rawName.slice(0, 48),
+      builtin: false,
+      updated_at: Number(item.updated_at) || 0,
+      settings: extractPresetPianoSettings(item.settings),
+    });
+  }
+  return out;
+}
+
+function doesPianoMatchPreset(pianoState, presetSettings) {
+  const a = extractPresetPianoSettings(pianoState);
+  const b = extractPresetPianoSettings(presetSettings);
+
+  if (a.characters.length !== b.characters.length) return false;
+  for (let i = 0; i < a.characters.length; i += 1) {
+    if (a.characters[i] !== b.characters[i]) return false;
+  }
+  if (a.characters.length > 1) {
+    for (const k of a.characters) {
+      if (Math.abs((a.character_weights[k] ?? 0) - (b.character_weights[k] ?? 0)) > 0.5) {
+        return false;
+      }
+    }
+  }
+
+  if (a.tempo_bpm !== b.tempo_bpm) return false;
+  if (Math.abs(a.sustain_resonance - b.sustain_resonance) > 0.05) return false;
+  if (Math.abs(a.brightness - b.brightness) > 0.05) return false;
+  if (a.dynamic_mode !== b.dynamic_mode) return false;
+  if (a.dynamic_mode === "nighttime" && Boolean(a.night_high_shelf) !== Boolean(b.night_high_shelf)) {
+    return false;
+  }
+  if (Math.abs(a.phrase_seconds - b.phrase_seconds) > 0.05) return false;
+  return true;
+}
+
+function summarizePresetRecital(source) {
+  const s = extractPresetPianoSettings(source);
+  const shares = computeNormalizedPersonaShares(s.characters, s.character_weights);
+  const personaPart =
+    s.characters.length === 1
+      ? (CHARACTER_CHOICES.find((c) => c.value === s.characters[0])?.label || s.characters[0])
+      : s.characters
+          .map((k) => {
+            const lbl = CHARACTER_CHOICES.find((c) => c.value === k)?.label || k;
+            return `${lbl} ${shares[k] ?? 0}%`;
+          })
+          .join(" + ");
+  const dynPart =
+    s.dynamic_mode === "nighttime"
+      ? s.night_high_shelf
+        ? "Night + Warm Shelf"
+        : "Night Clamped"
+      : "Daytime";
+  return `${personaPart} · ${s.tempo_bpm} BPM · Resonance ${Math.round(
+    s.sustain_resonance
+  )}% · Voicing ${Math.round(s.brightness)}% · ${dynPart} · ${Math.round(s.phrase_seconds)}s`;
 }
 
 function describePersonaShareTier(rawVal, normalizedSharePct) {
@@ -1664,6 +1831,10 @@ class AetherPianoCard extends HTMLElement {
     this._activeInfoTopic = null;
     this._activeInfoAnchor = null;
     this._pctEditSpec = null;
+    this._presetModalMode = null;
+    this._presetModalTargetId = null;
+    this._presetActionPending = false;
+    this._lastPresetOptionsSig = "";
     this._domBuilt = false;
     this._hapticsBound = false;
     this._lastSelectionHaptic = 0;
@@ -2010,10 +2181,19 @@ class AetherPianoCard extends HTMLElement {
     this._teardownBackendSubscription();
     this._closeInfoPopover();
     this._closePctEditor();
+    this._closePresetModal();
     for (const dlg of this.shadowRoot?.querySelectorAll("dialog[open]") || []) {
       try {
         dlg.close();
       } catch (_) {}
+    }
+    for (const selEl of this.shadowRoot?.querySelectorAll("select") || []) {
+      if (selEl._blurTimer) {
+        clearTimeout(selEl._blurTimer);
+        selEl._blurTimer = null;
+      }
+      selEl._isInteracting = false;
+      selEl._pendingOptionSync = false;
     }
     this._pendingHaptics.clear();
     if (this._holdTimer) {
@@ -2353,6 +2533,50 @@ class AetherPianoCard extends HTMLElement {
     if (typeof slotEl.matches === "function" && slotEl.matches(":focus-within")) return true;
     const active = this.shadowRoot?.activeElement;
     return Boolean(active && slotEl.contains(active));
+  }
+
+  _bindSelectGuard(selectEl, onIdleFlush = null) {
+    if (!selectEl || selectEl._guardBound) return;
+    selectEl._guardBound = true;
+    selectEl._isInteracting = false;
+    selectEl._blurTimer = null;
+
+    const markActive = () => {
+      if (selectEl._blurTimer) {
+        clearTimeout(selectEl._blurTimer);
+        selectEl._blurTimer = null;
+      }
+      selectEl._isInteracting = true;
+    };
+
+    const scheduleRelease = () => {
+      if (selectEl._blurTimer) clearTimeout(selectEl._blurTimer);
+      selectEl._blurTimer = setTimeout(() => {
+        selectEl._blurTimer = null;
+        const stillFocused =
+          (typeof selectEl.matches === "function" && selectEl.matches(":focus-within")) ||
+          this.shadowRoot?.activeElement === selectEl;
+        if (!stillFocused) {
+          selectEl._isInteracting = false;
+          if (selectEl._pendingOptionSync && this.isConnected && !this._pickerPreviewMode) {
+            selectEl._pendingOptionSync = false;
+            if (typeof onIdleFlush === "function") onIdleFlush();
+          }
+        }
+      }, 260);
+    };
+
+    selectEl.addEventListener("pointerdown", markActive, { passive: true });
+    selectEl.addEventListener("touchstart", markActive, { passive: true });
+    selectEl.addEventListener("focusin", markActive);
+    selectEl.addEventListener("focusout", scheduleRelease);
+  }
+
+  _isSelectBusy(selectEl) {
+    if (!selectEl) return false;
+    if (selectEl._isInteracting) return true;
+    if (typeof selectEl.matches === "function" && selectEl.matches(":focus-within")) return true;
+    return this.shadowRoot?.activeElement === selectEl;
   }
 
   _resolveAutoDefaultSpeaker() {
@@ -2845,6 +3069,23 @@ class AetherPianoCard extends HTMLElement {
     }
   }
 
+  _getActivePresetObject(piano = this._piano) {
+    const st = piano || DEFAULT_PIANO_STATE;
+    const presets = normalizePresetsList(st.presets);
+    const activeId = String(st.active_preset_id || DEFAULT_PRESET_ID).trim();
+    return presets.find((p) => p.id === activeId) || presets[0];
+  }
+
+  _recomputePianoPresetState(piano) {
+    const st = piano || this._piano;
+    if (!st) return;
+    st.presets = normalizePresetsList(st.presets);
+    const active = st.presets.find((p) => p.id === st.active_preset_id) || st.presets[0];
+    st.active_preset_id = active.id;
+    st.active_preset_name = active.name;
+    st.active_preset_modified = !doesPianoMatchPreset(st, active.settings);
+  }
+
   _applyBackendPayload(payload) {
     if (!payload || typeof payload !== "object") return;
     if (payload.global_settings && typeof payload.global_settings === "object") {
@@ -2867,6 +3108,8 @@ class AetherPianoCard extends HTMLElement {
       nextPiano.characters = getActiveCharacters(nextPiano);
       nextPiano.character = nextPiano.characters[0];
       nextPiano.character_weights = getNormalizedCharacterWeights(nextPiano);
+      nextPiano.nighttime_enabled = nextPiano.dynamic_mode === "nighttime";
+      this._recomputePianoPresetState(nextPiano);
 
       const wasBroadcasting = Boolean(this._piano?.is_broadcasting);
       this._piano = nextPiano;
@@ -2908,10 +3151,19 @@ class AetherPianoCard extends HTMLElement {
       status: statusSt.state || "stopped",
       is_broadcasting: statusSt.state === "playing" || statusSt.state === "buffering",
       is_buffering: statusSt.state === "buffering",
+      active_preset_id:
+        attrs.active_preset_id || this._piano.active_preset_id || DEFAULT_PRESET_ID,
+      active_preset_name:
+        attrs.active_preset || this._piano.active_preset_name || DEFAULT_PRESET_NAME,
+      active_preset_modified:
+        typeof attrs.active_preset_modified === "boolean"
+          ? attrs.active_preset_modified
+          : Boolean(this._piano.active_preset_modified),
       current_key: attrs.current_key || this._piano.current_key,
       subscriber_count: Number(attrs.subscriber_count) || 0,
       buffer_seconds: Number(attrs.buffer_seconds) || 0,
     };
+    this._recomputePianoPresetState(merged);
     this._piano = merged;
     this._syncControlsFromStation();
   }
@@ -2937,6 +3189,7 @@ class AetherPianoCard extends HTMLElement {
     }
     nextLocal.character_weights = getNormalizedCharacterWeights(nextLocal);
     nextLocal.nighttime_enabled = nextLocal.dynamic_mode === "nighttime";
+    this._recomputePianoPresetState(nextLocal);
     this._piano = nextLocal;
 
     Object.assign(this._pendingPianoPatch, deepClone(patch));
@@ -2977,6 +3230,175 @@ class AetherPianoCard extends HTMLElement {
     }
   }
 
+  async _handlePresetSelectChange(presetId) {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Recital controls are locked to Home Assistant Admins.", "warning");
+      this._syncControlsFromStation();
+      return;
+    }
+
+    const presets = normalizePresetsList(this._piano?.presets);
+    const chosen = presets.find((p) => p.id === presetId);
+    if (!chosen) return;
+
+    if (this._pianoDebounceTimer) {
+      clearTimeout(this._pianoDebounceTimer);
+      this._pianoDebounceTimer = null;
+    }
+    this._pendingPianoPatch = {};
+
+    const nextSettings = extractPresetPianoSettings(chosen.settings);
+    Object.assign(this._piano, deepClone(nextSettings), {
+      nighttime_enabled: nextSettings.dynamic_mode === "nighttime",
+      active_preset_id: chosen.id,
+      active_preset_name: chosen.name,
+      active_preset_modified: false,
+      random_mode_active: false,
+    });
+
+    this._triggerLayerHighlight(1);
+    this._syncControlsFromStation();
+
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice(`Applied preset "${chosen.name}".`, "info");
+      return;
+    }
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "select_preset",
+        payload: { preset_id: chosen.id },
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      if (this._previewPlaying) {
+        this._refreshActiveBrowserPreview();
+      } else {
+        this._setNotice(`Applied preset "${chosen.name}".`, "info");
+      }
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to select preset.", "error");
+    }
+  }
+
+  async _handleOverwriteCurrentPreset() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Recital controls are locked to Home Assistant Admins.", "warning");
+      return;
+    }
+    const active = this._getActivePresetObject();
+    if (!active || active.builtin || active.id === DEFAULT_PRESET_ID) {
+      this._haptic("warning");
+      this._setNotice("Default preset is read-only — save as a new preset instead.", "warning");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    if (this._pianoDebounceTimer) {
+      clearTimeout(this._pianoDebounceTimer);
+      this._pianoDebounceTimer = null;
+    }
+    const snapshot = extractPresetPianoSettings(this._piano);
+    this._pendingPianoPatch = {};
+    this._presetActionPending = true;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "save_preset",
+          payload: {
+            preset_id: active.id,
+            settings: snapshot,
+          },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+      } else {
+        this._piano.presets = normalizePresetsList(this._piano.presets).map((p) =>
+          p.id === active.id ? { ...p, updated_at: Date.now(), settings: snapshot } : p
+        );
+        this._recomputePianoPresetState(this._piano);
+      }
+      this._setNotice(`Saved changes to preset "${active.name}".`, "success");
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to save preset.", "error");
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
+    }
+  }
+
+  async _handleDeleteCurrentPreset() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Recital controls are locked to Home Assistant Admins.", "warning");
+      return;
+    }
+    const active = this._getActivePresetObject();
+    if (!active || active.builtin || active.id === DEFAULT_PRESET_ID) {
+      this._haptic("warning");
+      this._setNotice("The Default preset cannot be deleted.", "warning");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    if (this._pianoDebounceTimer) {
+      clearTimeout(this._pianoDebounceTimer);
+      this._pianoDebounceTimer = null;
+    }
+    this._pendingPianoPatch = {};
+    this._presetActionPending = true;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "delete_preset",
+          payload: { preset_id: active.id },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+        if (this._previewPlaying) {
+          this._refreshActiveBrowserPreview();
+        }
+      } else {
+        const nextPresets = normalizePresetsList(this._piano.presets).filter(
+          (p) => p.id !== active.id
+        );
+        const def = nextPresets[0];
+        Object.assign(this._piano, deepClone(def.settings), {
+          presets: nextPresets,
+          active_preset_id: DEFAULT_PRESET_ID,
+          active_preset_name: DEFAULT_PRESET_NAME,
+          active_preset_modified: false,
+          nighttime_enabled: def.settings.dynamic_mode === "nighttime",
+        });
+        this._recomputePianoPresetState(this._piano);
+      }
+      this._setNotice(`Deleted preset "${active.name}" (reverted to Default).`, "info");
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to delete preset.", "error");
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
+    }
+  }
+
   async _invokeAction(action, payload = {}, hapticKey = null) {
     if (this._isControlLockedForCaller()) {
       this._haptic("failure");
@@ -3001,7 +3423,7 @@ class AetherPianoCard extends HTMLElement {
       if (res?.state) {
         this._applyBackendPayload(res.state);
       }
-      if (action === "play" || action === "start_speakers") {
+      if (action === "start" || action === "start_speakers" || action === "play") {
         this._confirmPendingHaptic("start", "success");
         const started = res?.meta?.started_speakers || payload.entity_ids || [];
         this._setNotice(
@@ -3061,6 +3483,7 @@ class AetherPianoCard extends HTMLElement {
       return;
     }
     this._closePctEditor();
+    this._closePresetModal();
     this._openInfoPopover(topic, anchorEl);
   }
 
@@ -3128,6 +3551,7 @@ class AetherPianoCard extends HTMLElement {
       return;
     }
     this._closeInfoPopover();
+    this._closePresetModal();
     const pop = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
     const titleEl = this.shadowRoot?.querySelector('[data-role="pct-edit-title"]');
     const inputEl = this.shadowRoot?.querySelector('[data-role="pct-edit-input"]');
@@ -3191,6 +3615,201 @@ class AetherPianoCard extends HTMLElement {
       try {
         pop.close();
       } catch (_) {}
+    }
+  }
+
+  _setPresetModalError(message = "") {
+    const errEl = this.shadowRoot?.querySelector('[data-role="preset-modal-error"]');
+    if (!errEl) return;
+    const text = String(message || "").trim();
+    errEl.textContent = text;
+    errEl.hidden = !text;
+  }
+
+  _closePresetModal() {
+    this._presetModalMode = null;
+    this._presetModalTargetId = null;
+    this._setPresetModalError("");
+    const dlg = this.shadowRoot?.querySelector('[data-role="preset-form-modal"]');
+    if (dlg?.open && typeof dlg.close === "function") {
+      try {
+        dlg.close();
+      } catch (_) {}
+    }
+  }
+
+  _openPresetModal(mode = "create") {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Recital controls are locked to Home Assistant Admins.", "warning");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    const active = this._getActivePresetObject();
+    if (mode === "rename" && (!active || active.builtin || active.id === DEFAULT_PRESET_ID)) {
+      this._haptic("warning");
+      this._setNotice("The Default preset cannot be renamed.", "warning");
+      return;
+    }
+
+    this._closeInfoPopover();
+    this._closePctEditor();
+
+    const dlg = this.shadowRoot?.querySelector('[data-role="preset-form-modal"]');
+    const titleEl = this.shadowRoot?.querySelector('[data-role="preset-modal-title"]');
+    const inputEl = this.shadowRoot?.querySelector('[data-role="preset-name-input"]');
+    const summaryEl = this.shadowRoot?.querySelector('[data-role="preset-modal-summary"]');
+    const saveBtn = this.shadowRoot?.querySelector('[data-role="preset-modal-save"]');
+    if (!dlg || !titleEl || !inputEl || !summaryEl) return;
+
+    this._presetModalMode = mode;
+    this._presetModalTargetId = mode === "rename" ? active.id : null;
+    this._setPresetModalError("");
+
+    if (mode === "rename") {
+      titleEl.textContent = "Rename Preset";
+      inputEl.value = active.name;
+      summaryEl.textContent = `Saved recital: ${summarizePresetRecital(active.settings)}`;
+      if (saveBtn) {
+        saveBtn.title = "Save Preset Name";
+        saveBtn.setAttribute("aria-label", "Save Preset Name");
+      }
+    } else {
+      titleEl.textContent = "Save Preset";
+      inputEl.value = "";
+      summaryEl.textContent = `Current 4-section recital: ${summarizePresetRecital(this._piano)}`;
+      if (saveBtn) {
+        saveBtn.title = "Save Preset";
+        saveBtn.setAttribute("aria-label", "Save Preset");
+      }
+    }
+
+    if (!dlg.open && typeof dlg.showModal === "function") {
+      try {
+        dlg.showModal();
+      } catch (_) {}
+    }
+    window.requestAnimationFrame(() => {
+      try {
+        inputEl.focus();
+        inputEl.select();
+      } catch (_) {}
+    });
+  }
+
+  async _submitPresetModal() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setPresetModalError("Recital controls are locked to Home Assistant Admins.");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    const mode = this._presetModalMode || "create";
+    const targetId = this._presetModalTargetId;
+    const inputEl = this.shadowRoot?.querySelector('[data-role="preset-name-input"]');
+    const cleanName = String(inputEl?.value ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!cleanName) {
+      this._haptic("failure");
+      this._setPresetModalError("Enter a preset name.");
+      inputEl?.focus();
+      return;
+    }
+    if (cleanName.length > 48) {
+      this._haptic("failure");
+      this._setPresetModalError("Preset name must be 48 characters or fewer.");
+      inputEl?.focus();
+      return;
+    }
+    if (cleanName.toLowerCase() === DEFAULT_PRESET_NAME.toLowerCase()) {
+      this._haptic("failure");
+      this._setPresetModalError('"Default" is reserved for the built-in preset.');
+      inputEl?.focus();
+      return;
+    }
+
+    const presets = normalizePresetsList(this._piano?.presets);
+    const duplicate = presets.find(
+      (p) =>
+        p.name.toLowerCase() === cleanName.toLowerCase() &&
+        (mode !== "rename" || p.id !== targetId)
+    );
+    if (duplicate) {
+      this._haptic("failure");
+      this._setPresetModalError(`A preset named "${duplicate.name}" already exists.`);
+      inputEl?.focus();
+      return;
+    }
+    if (presets.length >= 64 && mode === "create") {
+      this._haptic("failure");
+      this._setPresetModalError("Maximum of 64 presets reached — delete an unused preset first.");
+      return;
+    }
+
+    this._haptic("light");
+    this._setPresetModalError("");
+
+    if (mode === "create" && this._pianoDebounceTimer) {
+      clearTimeout(this._pianoDebounceTimer);
+      this._pianoDebounceTimer = null;
+    }
+    const snapshot = extractPresetPianoSettings(this._piano);
+    if (mode === "create") {
+      this._pendingPianoPatch = {};
+    }
+
+    this._presetActionPending = true;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: mode === "rename" ? "rename_preset" : "save_preset",
+          payload:
+            mode === "rename"
+              ? { preset_id: targetId, name: cleanName }
+              : { name: cleanName, settings: snapshot },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+      } else if (mode === "rename") {
+        this._piano.presets = presets.map((p) =>
+          p.id === targetId ? { ...p, name: cleanName, updated_at: Date.now() } : p
+        );
+        this._recomputePianoPresetState(this._piano);
+      } else {
+        const newId = `preset_${Math.random().toString(36).slice(2, 10)}`;
+        const entry = {
+          id: newId,
+          name: cleanName,
+          builtin: false,
+          updated_at: Date.now(),
+          settings: snapshot,
+        };
+        this._piano.presets = [...presets, entry];
+        this._piano.active_preset_id = newId;
+        this._recomputePianoPresetState(this._piano);
+      }
+      this._closePresetModal();
+      this._setNotice(
+        mode === "rename"
+          ? `Renamed preset to "${cleanName}".`
+          : `Saved preset "${cleanName}".`,
+        "success"
+      );
+    } catch (err) {
+      this._haptic("failure");
+      this._setPresetModalError(err?.message || "Unable to save preset.");
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
     }
   }
 
@@ -3937,6 +4556,48 @@ class AetherPianoCard extends HTMLElement {
           font-size: 11px;
           color: var(--ap-muted);
         }
+        /* Preset Toolbar (Top of Solo Piano Recital Console) */
+        .preset-toolbar {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          padding-bottom: 6px;
+          margin-bottom: 2px;
+          border-bottom: 1px solid color-mix(in srgb, var(--ap-border) 70%, transparent);
+          min-width: 0;
+        }
+        .preset-toolbar-icon {
+          --mdc-icon-size: 17px;
+          color: var(--ap-primary);
+          flex-shrink: 0;
+        }
+        select.preset-select {
+          flex: 1 1 130px;
+          min-width: 0;
+          font-weight: 600;
+        }
+        .preset-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .preset-action-btn {
+          width: 29px;
+          height: 29px;
+          min-height: 29px;
+          padding: 0;
+          flex-shrink: 0;
+        }
+        .preset-action-btn[data-accent="true"]:not(:disabled) {
+          border-color: color-mix(in srgb, var(--ap-primary) 52%, var(--ap-border));
+          background: color-mix(in srgb, var(--ap-primary) 13%, var(--ap-bg));
+          color: var(--ap-primary);
+        }
+        .preset-action-btn.danger:not(:disabled):hover {
+          border-color: var(--ap-error);
+          color: var(--ap-error);
+        }
         /* Top-Layer Home Assistant Modals (MODAL-DIALOG, MODAL-SINGLE-HEADER, MODAL-ICONS-THEME) */
         dialog.ha-modal {
           box-sizing: border-box;
@@ -4061,6 +4722,10 @@ class AetherPianoCard extends HTMLElement {
         .ha-modal-confirm-btn:hover {
           opacity: 0.9;
         }
+        .ha-modal-confirm-btn:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
         .ha-modal-body {
           flex: 1;
           min-height: 0;
@@ -4068,6 +4733,50 @@ class AetherPianoCard extends HTMLElement {
           -webkit-overflow-scrolling: touch;
           overscroll-behavior: contain;
           padding: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .ha-modal-field {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .ha-modal-label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--primary-text-color, #212121);
+        }
+        .ha-modal-input {
+          flex: 1;
+          width: 100%;
+          box-sizing: border-box;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.22));
+          background: var(--secondary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-family: inherit;
+          font-size: 13.5px;
+          font-weight: 500;
+          outline: none;
+        }
+        .ha-modal-input:focus {
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .ha-modal-hint {
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: var(--secondary-background-color, #f5f5f5);
+          border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+          font-size: 11.5px;
+          line-height: 1.45;
+          color: var(--secondary-text-color, #727272);
+        }
+        .ha-modal-error {
+          font-size: 12px;
+          font-weight: 500;
+          color: var(--error-color, #db4437);
         }
         .popover-body {
           display: flex;
@@ -4123,6 +4832,7 @@ class AetherPianoCard extends HTMLElement {
         button.editable-pct-pill:focus-visible,
         .ha-modal-icon-btn:focus-visible,
         .ha-modal-confirm-btn:focus-visible,
+        .ha-modal-input:focus-visible,
         .pct-edit-input:focus-visible,
         .btn-primary:focus-visible,
         .btn-secondary:focus-visible,
@@ -4356,6 +5066,66 @@ class AetherPianoCard extends HTMLElement {
 
             <div class="console-scroll">
               <section class="section-card" aria-label="Four Section Solo Piano Recital Console">
+                <!-- PRESET SELECTOR & SAVE/MANAGE TOOLBAR -->
+                <div class="preset-toolbar" data-role="preset-toolbar">
+                  <ha-icon
+                    class="preset-toolbar-icon"
+                    icon="mdi:bookmark-music-outline"
+                    aria-hidden="true"
+                  ></ha-icon>
+                  <select
+                    class="compact-select preset-select"
+                    data-role="preset-select"
+                    title="Select Recital Preset"
+                    aria-label="Recital Preset"
+                  ></select>
+                  <div class="preset-actions">
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-overwrite-btn"
+                      data-haptic="light"
+                      title="Save Changes to Current Preset"
+                      aria-label="Save Changes to Current Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:content-save-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-new-btn"
+                      data-haptic="light"
+                      title="Save Current Recital as New Preset"
+                      aria-label="Save Current Recital as New Preset"
+                    >
+                      <ha-icon icon="mdi:bookmark-plus-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-rename-btn"
+                      data-haptic="light"
+                      title="Rename Preset"
+                      aria-label="Rename Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:pencil-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn danger"
+                      data-role="preset-delete-btn"
+                      data-haptic="heavy"
+                      title="Delete Preset"
+                      aria-label="Delete Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:delete-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                </div>
+
                 <!-- 1. CHARACTER & PHRASING -->
                 <div class="layer-block" data-layer="1">
                   <div class="section-header-left">
@@ -4642,6 +5412,63 @@ class AetherPianoCard extends HTMLElement {
                 </div>
               </form>
             </dialog>
+
+            <!-- Save New Preset / Rename Preset Form Modal (MODAL-* Top-Layer <dialog>) -->
+            <dialog
+              class="ha-modal"
+              data-role="preset-form-modal"
+              data-modal-kind="form"
+              aria-labelledby="ap-preset-modal-title"
+            >
+              <form class="ha-modal-surface" data-role="preset-modal-form" novalidate>
+                <header class="ha-modal-header" data-role="modal-header">
+                  <button
+                    type="button"
+                    class="ha-modal-icon-btn"
+                    data-role="preset-modal-close"
+                    data-modal-action="close"
+                    data-haptic="light"
+                    title="Cancel"
+                    aria-label="Cancel"
+                  >
+                    <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                  </button>
+                  <h2
+                    class="ha-modal-title"
+                    id="ap-preset-modal-title"
+                    data-role="preset-modal-title"
+                  >Save Preset</h2>
+                  <div class="ha-modal-actions">
+                    <button
+                      type="submit"
+                      class="ha-modal-confirm-btn"
+                      data-role="preset-modal-save"
+                      data-modal-action="confirm"
+                      title="Save Preset"
+                      aria-label="Save Preset"
+                    >
+                      <ha-icon icon="mdi:check" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                </header>
+                <div class="ha-modal-body">
+                  <div class="ha-modal-field">
+                    <label class="ha-modal-label" for="ap-preset-name-input">Preset Name</label>
+                    <input
+                      id="ap-preset-name-input"
+                      type="text"
+                      maxlength="48"
+                      class="ha-modal-input"
+                      data-role="preset-name-input"
+                      placeholder="e.g. Late Night Nocturne"
+                      aria-label="Preset Name"
+                    />
+                  </div>
+                  <div class="ha-modal-hint" data-role="preset-modal-summary"></div>
+                  <div class="ha-modal-error" data-role="preset-modal-error" hidden></div>
+                </div>
+              </form>
+            </dialog>
           </div>
 
           <button
@@ -4891,6 +5718,58 @@ class AetherPianoCard extends HTMLElement {
       this._closePctEditor();
     });
 
+    const presetDlg = sr.querySelector('[data-role="preset-form-modal"]');
+    presetDlg.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (ev.target === presetDlg) {
+        this._closePresetModal();
+      }
+    });
+    presetDlg.addEventListener("close", () => {
+      this._presetModalMode = null;
+      this._presetModalTargetId = null;
+      this._setPresetModalError("");
+    });
+    sr.querySelector('[data-role="preset-modal-form"]').addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._submitPresetModal();
+    });
+    sr.querySelector('[data-role="preset-modal-close"]').addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._closePresetModal();
+    });
+    sr.querySelector('[data-role="preset-name-input"]').addEventListener("input", () => {
+      if (!sr.querySelector('[data-role="preset-modal-error"]')?.hidden) {
+        this._setPresetModalError("");
+      }
+    });
+
+    // Preset selector & save/manage toolbar
+    const presetSelect = sr.querySelector('[data-role="preset-select"]');
+    this._bindSelectGuard(presetSelect, () => {
+      this._syncPresetControls(
+        this._piano || DEFAULT_PIANO_STATE,
+        this._isControlLockedForCaller()
+      );
+    });
+    presetSelect.addEventListener("change", () => {
+      this._haptic("selection");
+      this._handlePresetSelectChange(presetSelect.value);
+    });
+    sr.querySelector('[data-role="preset-overwrite-btn"]').addEventListener("click", () => {
+      this._handleOverwriteCurrentPreset();
+    });
+    sr.querySelector('[data-role="preset-new-btn"]').addEventListener("click", () => {
+      this._openPresetModal("create");
+    });
+    sr.querySelector('[data-role="preset-rename-btn"]').addEventListener("click", () => {
+      this._openPresetModal("rename");
+    });
+    sr.querySelector('[data-role="preset-delete-btn"]').addEventListener("click", () => {
+      this._handleDeleteCurrentPreset();
+    });
+
     // Info popover trigger buttons
     const bindInfoTrigger = (role, topic) => {
       const btn = sr.querySelector(`[data-role="${role}"]`);
@@ -5013,7 +5892,10 @@ class AetherPianoCard extends HTMLElement {
 
     sr.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        if (this._pctEditSpec) {
+        if (this._presetModalMode) {
+          ev.stopPropagation();
+          this._closePresetModal();
+        } else if (this._pctEditSpec) {
           ev.stopPropagation();
           this._closePctEditor();
         } else if (this._activeInfoTopic) {
@@ -5076,7 +5958,7 @@ class AetherPianoCard extends HTMLElement {
     };
 
     sr.querySelector('[data-role="start-btn"]').addEventListener("click", () => {
-      startTargetStream("play", "start");
+      startTargetStream("start_speakers", "start");
     });
 
     sr.querySelector('[data-role="random-btn"]').addEventListener("click", () => {
@@ -5230,11 +6112,92 @@ class AetherPianoCard extends HTMLElement {
     }
   }
 
+  _syncPresetControls(st, locked) {
+    if (!this._domBuilt) return;
+    const sr = this.shadowRoot;
+    const presetSelect = sr.querySelector('[data-role="preset-select"]');
+    const overwriteBtn = sr.querySelector('[data-role="preset-overwrite-btn"]');
+    const newBtn = sr.querySelector('[data-role="preset-new-btn"]');
+    const renameBtn = sr.querySelector('[data-role="preset-rename-btn"]');
+    const deleteBtn = sr.querySelector('[data-role="preset-delete-btn"]');
+    if (!presetSelect) return;
+
+    const presets = normalizePresetsList(st?.presets);
+    const active = presets.find((p) => p.id === st?.active_preset_id) || presets[0];
+    const isCustom = Boolean(active && !active.builtin && active.id !== DEFAULT_PRESET_ID);
+    const isModified = Boolean(st?.active_preset_modified && !st?.random_mode_active);
+
+    const optionsSig = presets
+      .map((p) => `${p.id}:${p.id === active.id && isModified ? 1 : 0}:${p.name}`)
+      .join("|");
+
+    if (this._lastPresetOptionsSig !== optionsSig) {
+      if (this._isSelectBusy(presetSelect)) {
+        presetSelect._pendingOptionSync = true;
+      } else {
+        const optionNodes = presets.map((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent =
+            p.id === active.id && isModified ? `${p.name} · Edited` : p.name;
+          return opt;
+        });
+        presetSelect.replaceChildren(...optionNodes);
+        this._lastPresetOptionsSig = optionsSig;
+        presetSelect.value = active.id;
+      }
+    } else if (!this._isSelectBusy(presetSelect) && presetSelect.value !== active.id) {
+      presetSelect.value = active.id;
+    }
+
+    const busyOrLocked = Boolean(locked || this._presetActionPending);
+    presetSelect.disabled = busyOrLocked;
+
+    if (overwriteBtn) {
+      const canOverwrite = !busyOrLocked && isCustom && isModified;
+      overwriteBtn.disabled = !canOverwrite;
+      overwriteBtn.dataset.accent = isCustom && isModified ? "true" : "false";
+      const overwriteLabel = !isCustom
+        ? "Default Preset is Read-Only (Save as New Preset)"
+        : isModified
+          ? `Save Changes to "${active.name}"`
+          : `"${active.name}" Has No Unsaved Changes`;
+      overwriteBtn.title = overwriteLabel;
+      overwriteBtn.setAttribute("aria-label", overwriteLabel);
+    }
+
+    if (newBtn) {
+      newBtn.disabled = busyOrLocked;
+      newBtn.dataset.accent = !isCustom && isModified ? "true" : "false";
+      newBtn.title = "Save Current Recital as New Preset";
+      newBtn.setAttribute("aria-label", "Save Current Recital as New Preset");
+    }
+
+    if (renameBtn) {
+      renameBtn.disabled = busyOrLocked || !isCustom;
+      const renameLabel = isCustom
+        ? `Rename Preset "${active.name}"`
+        : "Default Preset Cannot Be Renamed";
+      renameBtn.title = renameLabel;
+      renameBtn.setAttribute("aria-label", renameLabel);
+    }
+
+    if (deleteBtn) {
+      deleteBtn.disabled = busyOrLocked || !isCustom;
+      const deleteLabel = isCustom
+        ? `Delete Preset "${active.name}"`
+        : "Default Preset Cannot Be Deleted";
+      deleteBtn.title = deleteLabel;
+      deleteBtn.setAttribute("aria-label", deleteLabel);
+    }
+  }
+
   _syncControlsFromStation() {
     if (!this._domBuilt || this._pickerPreviewMode) return;
     const sr = this.shadowRoot;
     const st = this._piano || DEFAULT_PIANO_STATE;
     const locked = this._isControlLockedForCaller();
+    this._syncPresetControls(st, locked);
     const setBadge = (role, text) => {
       const el = sr.querySelector(`[data-role="${role}"]`);
       if (el && el.textContent !== text) {
@@ -6181,7 +7144,7 @@ if (typeof window !== "undefined") {
   if (!window.__forgeHaLoggedCards.has("aether-piano")) {
     window.__forgeHaLoggedCards.add("aether-piano");
     console.info(
-      `%c ${"Aether Piano"} %c v1.0.0 `,
+      `%c ${"Aether Piano"} %c v1.0.1 `,
       "background:#0ea5e9;color:#082f49;font-weight:700;padding:2px 6px;border-radius:4px 0 0 4px;",
       "background:#1e293b;color:#f8fafc;font-weight:600;padding:2px 6px;border-radius:0 4px 4px 0;"
     );

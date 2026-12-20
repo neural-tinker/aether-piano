@@ -137,6 +137,44 @@ const SANDBOX_MDI_PATHS = Object.freeze({
     "M4 11V8A3 3 0 0 1 7 5H17A3 3 0 0 1 20 8V11A2 2 0 0 1 22 13V18H20V16H4V18H2V13A2 2 0 0 1 4 11M6 8V11H18V8A1 1 0 0 0 17 7H7A1 1 0 0 0 6 8Z",
   "mdi:cart-outline":
     "M17 18A2 2 0 0 1 19 20A2 2 0 0 1 17 22C15.89 22 15 21.1 15 20C15 18.89 15.89 18 17 18M1 2H4.27L5.21 4H20A1 1 0 0 1 21 5C21 5.17 20.95 5.34 20.88 5.5L17.3 11.97C16.96 12.58 16.3 13 15.55 13H8.1L7.2 14.63L7.17 14.75A0.25 0.25 0 0 0 7.42 15H19V17H7C5.89 17 5 16.1 5 15C5 14.65 5.09 14.32 5.24 14.04L6.6 11.59L3 4H1V2M7 18A2 2 0 0 1 9 20A2 2 0 0 1 7 22C5.89 22 5 21.1 5 20C5 18.89 5.89 18 7 18M16 11L18.78 6H6.14L8.5 11H16Z",
+  "mdi:piano":
+    "M20,2H4A2,2 0 0,0 2,4V20A2,2 0 0,0 4,22H20A2,2 0 0,0 22,20V4A2,2 0 0,0 20,2M4,4H7V14H8.5V20H4V4M10.5,20V14H12V4H13V14H14.5V20H10.5M20,20H16.5V14H18V4H20V20Z",
+  "mdi:headphones":
+    "M12,1C7,1 3,5 3,10V17A3,3 0 0,0 6,20H9V12H5V10A7,7 0 0,1 12,3A7,7 0 0,1 19,10V12H15V20H18A3,3 0 0,0 21,17V10C21,5 17,1 12,1Z",
+  "mdi:shield-sync-outline":
+    "M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M19,11C19,15.52 16.02,19.69 12,20.93C7.98,19.69 5,15.52 5,11V6.3L12,3.19L19,6.3V11M12,7A4,4 0 0,0 8.54,9H10.7C11.05,8.68 11.5,8.5 12,8.5A2.5,2.5 0 0,1 14.5,11H13L15.25,13.25L17.5,11H16A4,4 0 0,0 12,7M9.5,11H11L8.75,8.75L6.5,11H8A4,4 0 0,0 12,15A4,4 0 0,0 15.46,13H13.3C12.95,13.32 12.5,13.5 12,13.5A2.5,2.5 0 0,1 9.5,11Z",
+  "mdi:bookmark-music-outline":
+    "M17,3H7A2,2 0 0,0 5,5V21L12,18L19,21V5A2,2 0 0,0 17,3M17,18L12,15.82L7,18V5H17V18M11,11A2,2 0 1,0 13,13V8H15V6H12V11.27C11.7,11.1 11.36,11 11,11Z",
+  "mdi:bookmark-plus-outline":
+    "M17,18V5H7V18L12,15.82L17,18M17,3A2,2 0 0,1 19,5V21L12,18L5,21V5C5,3.89 5.9,3 7,3H17M11,7H13V9H15V11H13V13H11V11H9V9H11V7Z",
+  "mdi:content-save-outline":
+    "M17,3H5A2,2 0 0,0 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3M19,19H5V5H16.17L19,7.83V19M12,12A3,3 0 0,0 9,15A3,3 0 0,0 12,18A3,3 0 0,0 15,15A3,3 0 0,0 12,12M6,6H15V10H6V6Z",
+  "mdi:cast-audio":
+    "M21,3H3A2,2 0 0,0 1,5V8H3V5H21V19H14V21H21A2,2 0 0,0 23,19V5A2,2 0 0,0 21,3M1,18V21H4A3,3 0 0,0 1,18M1,14V16A5,5 0 0,1 6,21H8A7,7 0 0,0 1,14M1,10V12A9,9 0 0,1 10,21H12A11,11 0 0,0 1,10M15,7V12.55C14.41,12.21 13.73,12 13,12A3,3 0 0,0 10,15A3,3 0 0,0 13,18A3,3 0 0,0 16,15V9H19V7H15Z",
+  "mdi:shuffle-variant":
+    "M17,3L22.25,7.5L17,12L22.25,16.5L17,21V18H14.26L11.44,15.18L13.56,13.06L15.5,15H17V12L17,9H15.5L6.5,18H2V15H5.26L14.26,6H17V3M2,6H6.5L9.32,8.82L7.2,10.94L5.26,9H2V6Z",
+  "mdi:stop-circle-outline":
+    "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4M9,9V15H15V9H9Z",
+  "mdi:skip-next-outline":
+    "M6,18L14.5,12L6,6M8,9.86L11.03,12L8,14.14M16,6H18V18H16",
+  "mdi:weather-night":
+    "M17.75,4.09L15.22,6.03L16.13,9.09L13.5,7.28L10.87,9.09L11.78,6.03L9.25,4.09L12.44,4L13.5,1L14.56,4L17.75,4.09M21.25,11L19.61,12.25L20.2,14.23L18.5,13.06L16.8,14.23L17.39,12.25L15.75,11L17.81,10.95L18.5,9L19.19,10.95L21.25,11M18.97,15.95C19.8,15.87 20.69,17.05 20.16,17.8C19.84,18.25 19.5,18.67 19.08,19.07C15.17,23 8.84,23 4.94,19.07C1.03,15.17 1.03,8.83 4.94,4.93C5.34,4.53 5.76,4.17 6.21,3.85C6.96,3.32 8.14,4.21 8.06,5.04C7.79,7.9 8.75,10.87 10.95,13.06C13.14,15.26 16.1,16.22 18.97,15.95Z",
+  "mdi:music-clef-treble":
+    "M12,3V13.55C11.41,13.21 10.73,13 10,13A4,4 0 0,0 6,17A4,4 0 0,0 10,21A4,4 0 0,0 14,17V7H18V3H12Z",
+  "mdi:music-note-plus":
+    "M17,9V7H15V9H13V11H15V13H17V11H19V9H17M9,3V13.55C8.41,13.21 7.73,13 7,13A4,4 0 0,0 3,17A4,4 0 0,0 7,21A4,4 0 0,0 11,17V7H14V3H9Z",
+  "mdi:playlist-music-outline":
+    "M15,6H3V8H15V6M15,10H3V12H15V10M3,16H11V14H3V16M17,6V14.18C16.69,14.07 16.35,14 16,14A3,3 0 0,0 13,17A3,3 0 0,0 16,20A3,3 0 0,0 19,17V8H22V6H17Z",
+  "mdi:door-closed":
+    "M16,11H14V13H16V11M19,19V3H5V19H3V21H21V19H19M17,19H7V5H17V19Z",
+  "mdi:sofa-outline":
+    "M4,18V20H6V18H18V20H20V18C21.1,18 22,17.1 22,16V12C22,10.9 21.1,10 20,10V7A3,3 0 0,0 17,4H7A3,3 0 0,0 4,7V10C2.9,10 2,10.9 2,12V16C2,17.1 2.9,18 4,18M6,7A1,1 0 0,1 7,6H17A1,1 0 0,1 18,7V10H6V7M4,12H20V16H4V12Z",
+  "mdi:bank-outline":
+    "M11.5,1L2,6V8H21V6M16,10V17H19V10M2,22H21V19H2M10,10V17H13V10M4,10V17H7V10H4Z",
+  "mdi:feather":
+    "M22,2C22,2 14.36,1.63 8.34,9.88C3.72,16.21 2,22 2,22L3.94,21.02C5.38,16.5 8.5,12.5 12,10.5C9.5,13 7.5,16 6.5,19.5C11,19.5 16.5,17 19.5,12C21.5,8.6 22,2 22,2Z",
+  "mdi:tune-vertical":
+    "M5,3V12H3V14H5V21H7V14H9V12H7V3M11,3V8H9V10H11V21H13V10H15V8H13V3M17,3V14H15V16H17V21H19V16H21V14H19V3",
 });
 
 function resolveSandboxMdiPath(iconName) {
@@ -2201,6 +2239,141 @@ class FakePythonIntegrationBackend {
       piano.status = uniq.length > 0 ? "playing" : "stopped";
     };
 
+    const PRESET_KEYS = [
+      "character",
+      "characters",
+      "character_weights",
+      "tempo_bpm",
+      "sustain_resonance",
+      "brightness",
+      "phrase_seconds",
+      "dynamic_mode",
+      "night_high_shelf",
+    ];
+    const DEFAULT_PRESET_SETTINGS = {
+      character: "nocturne",
+      characters: ["nocturne"],
+      character_weights: { nocturne: 60, prelude: 25, reverie: 15 },
+      tempo_bpm: 68,
+      sustain_resonance: 55,
+      brightness: 58,
+      phrase_seconds: 40,
+      dynamic_mode: "daytime",
+      night_high_shelf: true,
+    };
+    const extractPresetSnapshot = (src) => ({
+      character: String(src.character || "nocturne"),
+      characters: Array.isArray(src.characters) && src.characters.length ? [...src.characters] : ["nocturne"],
+      character_weights: deepClone(src.character_weights || { nocturne: 60, prelude: 25, reverie: 15 }),
+      tempo_bpm: Number(src.tempo_bpm ?? 68),
+      sustain_resonance: Number(src.sustain_resonance ?? 55),
+      brightness: Number(src.brightness ?? 58),
+      phrase_seconds: Number(src.phrase_seconds ?? 40),
+      dynamic_mode: src.dynamic_mode === "nighttime" ? "nighttime" : "daytime",
+      night_high_shelf: src.night_high_shelf !== false,
+    });
+    const ensurePresets = () => {
+      if (!Array.isArray(piano.presets) || !piano.presets.length) {
+        piano.presets = [
+          { id: "default", name: "Default", builtin: true, settings: deepClone(DEFAULT_PRESET_SETTINGS) },
+        ];
+      }
+      const active = piano.presets.find((p) => p && p.id === piano.active_preset_id) || piano.presets[0];
+      piano.active_preset_id = active.id;
+      piano.active_preset_name = active.name;
+      const curSnap = extractPresetSnapshot(piano);
+      const activeSnap = extractPresetSnapshot(active.settings || DEFAULT_PRESET_SETTINGS);
+      piano.active_preset_modified = JSON.stringify(curSnap) !== JSON.stringify(activeSnap);
+      return active;
+    };
+    ensurePresets();
+
+    const applyPresetByIdOrName = (identifier) => {
+      const needle = String(identifier || "").trim().toLowerCase();
+      if (!needle) return null;
+      const chosen = piano.presets.find(
+        (p) => p && (String(p.id).toLowerCase() === needle || String(p.name).toLowerCase() === needle)
+      );
+      if (!chosen) return null;
+      const snap = extractPresetSnapshot(chosen.settings || DEFAULT_PRESET_SETTINGS);
+      for (const k of PRESET_KEYS) piano[k] = deepClone(snap[k]);
+      piano.active_preset_id = chosen.id;
+      piano.active_preset_name = chosen.name;
+      piano.active_preset_modified = false;
+      return chosen;
+    };
+
+    if (lowerAct === "select_preset") {
+      const chosen = applyPresetByIdOrName(payload.preset_id || payload.preset || payload.name);
+      if (!chosen) throw new Error("Preset not found.");
+      return { preset: deepClone(chosen) };
+    }
+
+    if (lowerAct === "save_preset") {
+      const targetId = String(payload.preset_id || "").trim();
+      const rawName = String(payload.name || "").trim();
+      const snap = extractPresetSnapshot(payload.settings ? { ...piano, ...payload.settings } : piano);
+      if (targetId) {
+        if (targetId.toLowerCase() === "default") {
+          throw new Error("The Default preset is read-only; save as a new preset instead.");
+        }
+        const existing = piano.presets.find((p) => p.id === targetId);
+        if (!existing) throw new Error(`Preset '${targetId}' not found.`);
+        if (rawName) existing.name = rawName.slice(0, 48);
+        existing.settings = snap;
+        piano.active_preset_id = existing.id;
+        piano.active_preset_name = existing.name;
+        piano.active_preset_modified = false;
+        return { preset: deepClone(existing) };
+      }
+      if (!rawName) throw new Error("Preset name cannot be empty.");
+      if (rawName.toLowerCase() === "default") throw new Error("'Default' is reserved for the built-in preset.");
+      const slugBase = rawName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "preset";
+      let nextId = slugBase;
+      let idx = 2;
+      while (piano.presets.some((p) => p.id === nextId)) {
+        nextId = `${slugBase}_${idx++}`;
+      }
+      const created = { id: nextId, name: rawName.slice(0, 48), builtin: false, settings: snap };
+      piano.presets.push(created);
+      piano.active_preset_id = created.id;
+      piano.active_preset_name = created.name;
+      piano.active_preset_modified = false;
+      return { preset: deepClone(created) };
+    }
+
+    if (lowerAct === "rename_preset") {
+      const targetId = String(payload.preset_id || "").trim();
+      const rawName = String(payload.name || "").trim();
+      if (!targetId || targetId.toLowerCase() === "default") {
+        throw new Error("The Default preset cannot be renamed.");
+      }
+      if (!rawName || rawName.toLowerCase() === "default") {
+        throw new Error("Please enter a valid preset name.");
+      }
+      const existing = piano.presets.find((p) => p.id === targetId);
+      if (!existing) throw new Error(`Preset '${targetId}' not found.`);
+      existing.name = rawName.slice(0, 48);
+      if (piano.active_preset_id === existing.id) piano.active_preset_name = existing.name;
+      return { preset: deepClone(existing) };
+    }
+
+    if (lowerAct === "delete_preset") {
+      const targetId = String(payload.preset_id || "").trim();
+      if (!targetId || targetId.toLowerCase() === "default") {
+        throw new Error("The Default preset cannot be deleted.");
+      }
+      const beforeLen = piano.presets.length;
+      piano.presets = piano.presets.filter((p) => p.id !== targetId);
+      if (piano.presets.length === beforeLen) throw new Error(`Preset '${targetId}' not found.`);
+      if (piano.active_preset_id === targetId) {
+        piano.active_preset_id = "default";
+        piano.active_preset_name = "Default";
+      }
+      ensurePresets();
+      return { deleted_preset_id: targetId };
+    }
+
     if (lowerAct === "update_piano" || lowerAct === "update_mixer" || lowerAct === "set_dynamics") {
       const copyKeys = [
         "target_speakers",
@@ -2228,10 +2401,14 @@ class FakePythonIntegrationBackend {
       if (!piano.characters.includes(piano.character)) {
         piano.character = piano.characters[0];
       }
+      ensurePresets();
       return {};
     }
 
-    if (lowerAct === "play" || lowerAct === "start_speakers") {
+    if (lowerAct === "start" || lowerAct === "play" || lowerAct === "start_speakers") {
+      if (payload.preset) {
+        applyPresetByIdOrName(payload.preset);
+      }
       const targets = resolveTargets();
       piano.target_speakers = targets;
       if (payload.dynamic_mode) piano.dynamic_mode = payload.dynamic_mode;
@@ -2241,6 +2418,7 @@ class FakePythonIntegrationBackend {
       if (payload.volume_level !== undefined) piano.volume_level = Number(payload.volume_level);
       piano.random_mode_active = false;
       syncSpeakers([...(piano.active_speakers || []), ...targets]);
+      ensurePresets();
       return { started_speakers: targets };
     }
 

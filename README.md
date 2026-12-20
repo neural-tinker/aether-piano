@@ -3,7 +3,7 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Pending%20Approval%20(Custom%20Repo)-f59e0b.svg?style=flat-square)](https://www.hacs.xyz/)
 [![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-0ea5e9.svg?style=flat-square)](https://neural-tinker.github.io/aether-piano/)
 [![Zero Helpers](https://img.shields.io/badge/Home%20Assistant-Zero%20Helpers-18BCF2.svg?style=flat-square)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-v1.0.0-10b981.svg?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.1-10b981.svg?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
 Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.
@@ -39,7 +39,7 @@ Procedural solo classical piano console with pure-NumPy string synthesis, multi-
 
 > [!CAUTION]
 > **Downloading via HACS or copying files into `custom_components/` only places the files on disk—the custom card will NOT appear until you add the integration!**
-> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Piano**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_piano_static/aether-piano.js?v=1.0.0` in Lovelace Dashboard Resources.
+> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Piano**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_piano_static/aether-piano.js?v=1.0.1` in Lovelace Dashboard Resources.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aether_piano)
 
@@ -79,7 +79,7 @@ card_height: 680
 | :--- | :--- | :--- | :--- |
 | `card_id` | `string` | Auto-generated | Unique card instance ID used for per-card UI settings (`localStorage` / `frontend/set_user_data`). |
 | `admin_lock` | `boolean` | `true` | Visible only to Home Assistant Admins at the top of the Settings Drawer; when checked, hides card settings and the Settings Gear from non-admin users. |
-| `admin_control_only` | `boolean` | `false` | Optional Admin-only lock restricting View-Mode playback, speaker, and musical controls strictly to Home Assistant Admins. |
+| `admin_control_only` | `boolean` | `false` | Optional Admin-only lock restricting View-Mode playback, speaker, preset, and musical controls strictly to Home Assistant Admins. |
 | `title` | `string` | `"Aether Piano"` | Header title displayed on the card. |
 | `show_header` | `boolean` | `true` | Show or hide the card header bar and live playback status pill. |
 | `haptics` | `boolean` | `true` | Enable native Home Assistant Companion App haptic feedback (`window` `haptic` events). |
@@ -96,15 +96,16 @@ card_height: 680
 
 | Service | Description | Fields |
 | :--- | :--- | :--- |
+| `aether_piano.start` | Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s). | `preset`, `duration_minutes` |
 | `aether_piano.stop` | Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy. | `fade_out_seconds` |
-| `aether_piano.play` | Execute the aether_piano.play action. | None |
 | `aether_piano.random` | Execute the aether_piano.random action. | None |
 | `aether_piano.set_dynamics` | Execute the aether_piano.set_dynamics action. | None |
 
 ```yaml
-action: aether_piano.stop
+action: aether_piano.start
 data:
-  fade_out_seconds: 2.0
+  preset: Default
+  duration_minutes: 0
 ```
 
 ---

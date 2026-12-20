@@ -21,19 +21,18 @@ from homeassistant.helpers.typing import ConfigType
 import voluptuous as vol
 
 from .const import (
-    ATTR_CHARACTER,
     ATTR_DURATION_MINUTES,
     ATTR_DYNAMIC_MODE,
     ATTR_FADE_IN_SECONDS,
     ATTR_FADE_OUT_SECONDS,
     ATTR_NIGHT_HIGH_SHELF,
-    ATTR_TEMPO_BPM,
+    ATTR_PRESET,
     ATTR_VOLUME_LEVEL,
     ATTR_WATCHDOG_MODE,
     CARD_SLUG,
-    CHARACTER_OPTIONS,
     CONF_DYNAMIC_MODE,
     CONF_NIGHT_HIGH_SHELF,
+    DEFAULT_PRESET_NAME,
     DEFAULT_STOP_FADE_SECONDS,
     DOMAIN,
     DYNAMIC_MODE_OPTIONS,
@@ -41,19 +40,17 @@ from .const import (
     MAX_DURATION_MINUTES,
     MAX_FADE_IN_SECONDS,
     MAX_STOP_FADE_SECONDS,
-    MAX_TEMPO_BPM,
     MAX_VOLUME_LEVEL,
     MIN_FADE_IN_SECONDS,
     MIN_STOP_FADE_SECONDS,
-    MIN_TEMPO_BPM,
     MIN_VOLUME_LEVEL,
-    PLAY_UI_DESCRIPTION,
     RANDOM_UI_DESCRIPTION,
-    SERVICE_PLAY,
     SERVICE_RANDOM,
     SERVICE_SET_DYNAMICS,
+    SERVICE_START,
     SERVICE_STOP,
     SET_DYNAMICS_UI_DESCRIPTION,
+    START_UI_DESCRIPTION,
     STATIC_URL_BASE,
     STOP_UI_DESCRIPTION,
     WATCHDOG_MODE_OPTIONS,
@@ -74,36 +71,30 @@ _ROUTES_REGISTERED_KEY = f"{DOMAIN}_routes_registered"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-_TARGET_FIELDS: dict[Any, Any] = {
+_FALLBACK_TARGET_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_ENTITY_ID): cv.comp_entity_ids,
     vol.Optional(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string]),
     vol.Optional(ATTR_AREA_ID): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("floor_id"): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("label_id"): vol.All(cv.ensure_list, [cv.string]),
 }
 
-SERVICE_PLAY_SCHEMA = vol.Schema(
+_TARGET_FIELDS: dict[Any, Any] = dict(
+    getattr(cv, "TARGET_SERVICE_FIELDS", None) or _FALLBACK_TARGET_FIELDS
+)
+
+SERVICE_START_SCHEMA = vol.Schema(
     {
         **_TARGET_FIELDS,
-        vol.Optional(ATTR_DYNAMIC_MODE): vol.In(DYNAMIC_MODE_OPTIONS),
-        vol.Optional(ATTR_CHARACTER): vol.In(CHARACTER_OPTIONS),
-        vol.Optional(ATTR_TEMPO_BPM): vol.All(
-            vol.Coerce(int),
-            vol.Range(min=MIN_TEMPO_BPM, max=MAX_TEMPO_BPM),
+        vol.Optional(ATTR_PRESET, default=DEFAULT_PRESET_NAME): vol.All(
+            cv.string,
+            vol.Length(min=1, max=80),
         ),
-        vol.Optional(ATTR_VOLUME_LEVEL): vol.All(
-            vol.Coerce(float),
-            vol.Range(min=MIN_VOLUME_LEVEL, max=MAX_VOLUME_LEVEL),
-        ),
-        vol.Optional(ATTR_DURATION_MINUTES): vol.All(
+        vol.Optional(ATTR_DURATION_MINUTES, default=0): vol.All(
             vol.Coerce(int),
             vol.Any(0, vol.Range(min=15, max=MAX_DURATION_MINUTES)),
         ),
-        vol.Optional(ATTR_FADE_IN_SECONDS): vol.All(
-            vol.Coerce(int),
-            vol.Range(min=MIN_FADE_IN_SECONDS, max=MAX_FADE_IN_SECONDS),
-        ),
-        vol.Optional(ATTR_WATCHDOG_MODE): vol.In(WATCHDOG_MODE_OPTIONS),
-    },
-    extra=vol.ALLOW_EXTRA,
+    }
 )
 
 SERVICE_RANDOM_SCHEMA = vol.Schema(
@@ -234,19 +225,14 @@ async def _async_unregister_lovelace_resource(hass: HomeAssistant) -> None:
 def _register_services(
     hass: HomeAssistant, coordinator: AetherPianoCoordinator
 ) -> None:
-    """Register `aether_piano.play`, `aether_piano.random`, `aether_piano.stop`, and `aether_piano.set_dynamics`."""
+    """Register `aether_piano.start`, `aether_piano.random`, `aether_piano.stop`, and `aether_piano.set_dynamics`."""
 
-    async def _async_handle_play(call: ServiceCall) -> None:
+    async def _async_handle_start(call: ServiceCall) -> None:
         targets = await _async_resolve_target_media_players(hass, call)
-        await coordinator.async_play(
+        await coordinator.async_start_station(
             targets or None,
-            dynamic_mode=call.data.get(ATTR_DYNAMIC_MODE),
-            character=call.data.get(ATTR_CHARACTER),
-            tempo_bpm=call.data.get(ATTR_TEMPO_BPM),
-            volume_level=call.data.get(ATTR_VOLUME_LEVEL),
-            duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
-            fade_in_seconds=call.data.get(ATTR_FADE_IN_SECONDS),
-            watchdog_mode=call.data.get(ATTR_WATCHDOG_MODE),
+            preset=call.data.get(ATTR_PRESET, DEFAULT_PRESET_NAME),
+            duration_minutes=call.data.get(ATTR_DURATION_MINUTES, 0),
         )
 
     async def _async_handle_random(call: ServiceCall) -> None:
@@ -263,7 +249,13 @@ def _register_services(
     async def _async_handle_stop(call: ServiceCall) -> None:
         has_explicit_target = any(
             key in call.data
-            for key in (ATTR_ENTITY_ID, ATTR_DEVICE_ID, ATTR_AREA_ID)
+            for key in (
+                ATTR_ENTITY_ID,
+                ATTR_DEVICE_ID,
+                ATTR_AREA_ID,
+                "floor_id",
+                "label_id",
+            )
         )
         targets = (
             await _async_resolve_target_media_players(hass, call)
@@ -289,9 +281,10 @@ def _register_services(
         await coordinator.async_update_piano_settings(partial, apply_volume_now=False)
 
     hass.services.async_register(
-        DOMAIN, SERVICE_PLAY, _async_handle_play, schema=SERVICE_PLAY_SCHEMA
+        DOMAIN, SERVICE_START, _async_handle_start, schema=SERVICE_START_SCHEMA
     )
-    async_set_service_schema(hass, DOMAIN, SERVICE_PLAY, PLAY_UI_DESCRIPTION)
+    async_set_service_schema(hass, DOMAIN, SERVICE_START, START_UI_DESCRIPTION)
+    coordinator.refresh_start_service_schema()
 
     hass.services.async_register(
         DOMAIN, SERVICE_RANDOM, _async_handle_random, schema=SERVICE_RANDOM_SCHEMA
@@ -381,7 +374,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not unload_ok:
         return False
 
-    for svc in (SERVICE_PLAY, SERVICE_RANDOM, SERVICE_STOP, SERVICE_SET_DYNAMICS):
+    for svc in (SERVICE_START, SERVICE_RANDOM, SERVICE_STOP, SERVICE_SET_DYNAMICS):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
 
