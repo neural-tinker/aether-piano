@@ -97,9 +97,9 @@ card_height: 680
 | Service | Description | Fields |
 | :--- | :--- | :--- |
 | `aether_piano.start` | Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s). | `preset`, `duration_minutes` |
+| `aether_piano.random` | Start a one-time randomized solo classical piano recital across personas, phrasing tempo, salon resonance, and hammer voicing that automatically reverts to saved settings when stopped. | `dynamic_mode`, `volume_level`, `duration_minutes`, `fade_in_seconds`, `watchdog_mode` |
 | `aether_piano.stop` | Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy. | `fade_out_seconds` |
-| `aether_piano.random` | Execute the aether_piano.random action. | None |
-| `aether_piano.set_dynamics` | Execute the aether_piano.set_dynamics action. | None |
+| `aether_piano.set_dynamics` | Switch live between Daytime natural piano dynamics and Nighttime peak clamping (with optional slow high-shelf roll-off) without interrupting active streams. | `dynamic_mode`, `night_high_shelf` |
 
 ```yaml
 action: aether_piano.start

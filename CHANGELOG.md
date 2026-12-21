@@ -4,10 +4,10 @@ All notable changes to **Aether Piano** (`aether-piano` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.1] - 2026-12-20
+## [1.0.1] - 2026-12-21
 
 - **Savable 4-Section Recital Presets:** Added the interactive Recital Preset toolbar (`Default` read-only preset + Save/Overwrite, Save New, Rename, and Delete actions persisted in `.storage/aether_piano`), Top-Layer `MODAL-*` Save/Rename Preset dialog, and live-updating `select.aether_piano_preset` entity.
-- **Streamlined `aether_piano.start` Automation Service:** Replaced `aether_piano.play` with a streamlined `aether_piano.start` service supporting `target` speakers/areas/devices, a dynamic `preset` selector synced with saved presets, and optional `duration_minutes`.
+- **Streamlined `aether_piano.start` Automation Service & Live Preset Picker Refresh:** Replaced `aether_piano.play` with `aether_piano.start` (`target` speakers/areas/devices, dynamic `preset` selector, optional `duration_minutes`) and wired `EVENT_SERVICE_REGISTERED` + frontend `hass.connection._srv.refresh()` so Script & Automation preset dropdowns update immediately after creating, renaming, or deleting presets without a browser refresh or Companion App restart.
 - **Interactive Sandbox & Showcase Refresh:** Upgraded the offline GitHub Pages live demo (`docs/`) with full Recital Preset CRUD and `aether_piano.start` support, and refreshed the feature showcase GIF (`dist/aether-piano-story.gif`).
 
 ## [1.0.0] - 2026-12-19

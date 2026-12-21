@@ -42,94 +42,201 @@
       }
     },
     "sensor.aether_piano_status": {
-      "state": "42.5",
+      "state": "stopped",
       "attributes": {
         "friendly_name": "Aether Piano Status",
-        "unit_of_measurement": "W"
+        "icon": "mdi:piano"
       }
     }
   },
   "services": {
-    "start": {
-      "name": "Start classical piano recital",
-      "description": "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s).",
-      "target": {
-        "entity": [
-          {
-            "domain": [
-              "media_player"
-            ]
-          }
-        ]
-      },
-      "fields": {
-        "preset": {
-          "name": "Preset",
-          "description": "Saved recital preset to play (defaults to Default when omitted).",
-          "required": false,
-          "default": "Default",
-          "example": "Default",
-          "selector": {
-            "select": {
-              "options": [
-                "Default"
-              ],
-              "custom_value": true
+    "aether_piano": {
+      "start": {
+        "name": "Start classical piano recital",
+        "description": "Apply a saved Aether Piano preset and start local LAN LIVE WAV streaming on the target speaker(s).",
+        "target": {
+          "entity": [
+            {
+              "domain": [
+                "media_player"
+              ]
             }
+          ]
+        },
+        "fields": {
+          "preset": {
+            "name": "Preset",
+            "description": "Saved recital preset to play (defaults to Default when omitted).",
+            "required": false,
+            "default": "Default",
+            "example": "Default",
+            "selector": {
+              "select": {
+                "options": [
+                  "Default"
+                ],
+                "custom_value": true
+              }
+            }
+          },
+          "duration_minutes": {
+            "name": "Auto-stop timer",
+            "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
+            "required": false,
+            "default": 0,
+            "example": 0,
+            "selector": {
+              "number": {
+                "min": 0,
+                "max": 720,
+                "step": 5,
+                "unit_of_measurement": "min",
+                "mode": "box"
+              }
+            }
+          }
+        }
+      },
+      "random": {
+        "name": "Play one-time random recital",
+        "description": "Start a one-time randomized solo classical piano recital across personas, phrasing tempo, salon resonance, and hammer voicing that automatically reverts to saved settings when stopped.",
+        "target": {
+          "entity": {
+            "domain": "media_player"
           }
         },
-        "duration_minutes": {
-          "name": "Auto-stop timer",
-          "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
-          "required": false,
-          "default": 0,
-          "example": 0,
-          "selector": {
-            "number": {
-              "min": 0,
-              "max": 720,
-              "step": 5,
-              "unit_of_measurement": "min",
-              "mode": "box"
+        "fields": {
+          "dynamic_mode": {
+            "name": "Dynamic mode",
+            "description": "Optional Daytime or Nighttime dynamic mode override for this random session.",
+            "required": false,
+            "example": "daytime",
+            "selector": {
+              "select": {
+                "options": [
+                  "daytime",
+                  "nighttime"
+                ]
+              }
+            }
+          },
+          "volume_level": {
+            "name": "Speaker volume (%)",
+            "description": "Optional speaker volume percentage (0 to 100) applied on start.",
+            "required": false,
+            "example": 45,
+            "selector": {
+              "number": {
+                "min": 0,
+                "max": 100,
+                "step": 1,
+                "unit_of_measurement": "%",
+                "mode": "slider"
+              }
+            }
+          },
+          "duration_minutes": {
+            "name": "Auto-stop timer",
+            "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720).",
+            "required": false,
+            "example": 60,
+            "selector": {
+              "number": {
+                "min": 0,
+                "max": 720,
+                "step": 15,
+                "unit_of_measurement": "min",
+                "mode": "box"
+              }
+            }
+          },
+          "fade_in_seconds": {
+            "name": "Fade-in duration",
+            "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12).",
+            "required": false,
+            "example": 3,
+            "selector": {
+              "number": {
+                "min": 1,
+                "max": 12,
+                "step": 1,
+                "unit_of_measurement": "s",
+                "mode": "slider"
+              }
+            }
+          },
+          "watchdog_mode": {
+            "name": "Watchdog mode",
+            "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped).",
+            "required": false,
+            "example": "strict",
+            "selector": {
+              "select": {
+                "options": [
+                  "strict",
+                  "aggressive"
+                ]
+              }
             }
           }
-        }
-      }
-    },
-    "stop": {
-      "name": "Stop classical piano stream",
-      "description": "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy.",
-      "target": {
-        "entity": {
-          "domain": "media_player"
         }
       },
-      "fields": {
-        "fade_out_seconds": {
-          "name": "Fade-out duration",
-          "description": "Smooth cosine fade-out duration in seconds (0 to 20).",
-          "required": false,
-          "default": 2,
-          "example": 2,
-          "selector": {
-            "number": {
-              "min": 0,
-              "max": 20,
-              "step": 0.5,
-              "unit_of_measurement": "s",
-              "mode": "slider"
+      "stop": {
+        "name": "Stop classical piano stream",
+        "description": "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy.",
+        "target": {
+          "entity": {
+            "domain": "media_player"
+          }
+        },
+        "fields": {
+          "fade_out_seconds": {
+            "name": "Fade-out duration",
+            "description": "Smooth cosine fade-out duration in seconds (0 to 20).",
+            "required": false,
+            "default": 2,
+            "example": 2,
+            "selector": {
+              "number": {
+                "min": 0,
+                "max": 20,
+                "step": 0.5,
+                "unit_of_measurement": "s",
+                "mode": "slider"
+              }
+            }
+          }
+        }
+      },
+      "set_dynamics": {
+        "name": "Set dynamic mode",
+        "description": "Switch live between Daytime natural piano dynamics and Nighttime peak clamping (with optional slow high-shelf roll-off) without interrupting active streams.",
+        "fields": {
+          "dynamic_mode": {
+            "name": "Dynamic mode",
+            "description": "Daytime natural phrase swells or Nighttime peak clamping.",
+            "required": true,
+            "example": "nighttime",
+            "selector": {
+              "select": {
+                "options": [
+                  "daytime",
+                  "nighttime"
+                ]
+              }
+            }
+          },
+          "night_high_shelf": {
+            "name": "Nighttime high-shelf roll-off",
+            "description": "Enable gentle high-frequency warmth roll-off while Nighttime mode is active.",
+            "required": false,
+            "example": true,
+            "selector": {
+              "boolean": {}
             }
           }
         }
       }
-    },
-    "random": {
-      "name": "Random",
-      "description": "Execute the aether_piano.random action."
-    },
-    "set_dynamics": {
-      "name": "Set dynamics",
-      "description": "Execute the aether_piano.set_dynamics action."
     }
   },
   "ws_commands": [

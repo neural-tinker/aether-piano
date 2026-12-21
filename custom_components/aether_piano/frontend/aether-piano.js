@@ -1871,6 +1871,7 @@ class AetherPianoCard extends HTMLElement {
     this._statusNoticeTone = "info";
     this._lastShownStationError = "";
     this._lastMediaPlayerSig = "";
+    this._lastSyncedServicePresetsSig = undefined;
     this._holdTimer = null;
 
     this._rafId = null;
@@ -2025,16 +2026,21 @@ class AetherPianoCard extends HTMLElement {
     }`;
     const states = hass.states;
     if (!states || typeof states !== "object") return localeKey;
-    const parts = [localeKey];
-    for (const key of Object.keys(states).sort()) {
+    const mpKeys = [];
+    for (const key in states) {
       if (key.startsWith("media_player.")) {
-        const st = states[key];
-        parts.push(
-          `${key}:${st?.state || ""}:${st?.attributes?.friendly_name || ""}:${
-            st?.attributes?.icon || ""
-          }`
-        );
+        mpKeys.push(key);
       }
+    }
+    mpKeys.sort();
+    const parts = [localeKey];
+    for (const key of mpKeys) {
+      const st = states[key];
+      parts.push(
+        `${key}:${st?.state || ""}:${st?.attributes?.friendly_name || ""}:${
+          st?.attributes?.icon || ""
+        }`
+      );
     }
     return parts.join("|");
   }
@@ -2068,11 +2074,19 @@ class AetherPianoCard extends HTMLElement {
       this._syncControlsFromStation();
     }
 
-    const mpSig = this._getMediaPlayerSignature(hass);
-    if (mpSig !== this._lastMediaPlayerSig) {
-      this._lastMediaPlayerSig = mpSig;
-      this._syncViewModeHaPickers();
-      this._renderSubscriberChips();
+    const mpInputsChanged =
+      !prevHass ||
+      prevHass.states !== hass?.states ||
+      prevHass.locale !== hass?.locale ||
+      prevHass.language !== hass?.language ||
+      prevHass.selectedTheme !== hass?.selectedTheme;
+    if (mpInputsChanged) {
+      const mpSig = this._getMediaPlayerSignature(hass);
+      if (mpSig !== this._lastMediaPlayerSig) {
+        this._lastMediaPlayerSig = mpSig;
+        this._syncViewModeHaPickers();
+        this._renderSubscriberChips();
+      }
     }
 
     if (this._wsConnRef && hass?.connection && this._wsConnRef !== hass.connection) {
@@ -3086,6 +3100,29 @@ class AetherPianoCard extends HTMLElement {
     st.active_preset_modified = !doesPianoMatchPreset(st, active.settings);
   }
 
+  _syncHaServiceDescriptionsForPresets(presetsList, forceRefresh = false) {
+    const sig = normalizePresetsList(presetsList)
+      .map((p) => p.name)
+      .join("\u0000");
+    if (this._lastSyncedServicePresetsSig === undefined && !forceRefresh) {
+      this._lastSyncedServicePresetsSig = sig;
+      return;
+    }
+    if (!forceRefresh && sig === this._lastSyncedServicePresetsSig) {
+      return;
+    }
+    const prevSig = this._lastSyncedServicePresetsSig;
+    this._lastSyncedServicePresetsSig = sig;
+    const srvColl = this._hass?.connection?._srv;
+    if (srvColl && typeof srvColl.refresh === "function") {
+      Promise.resolve(srvColl.refresh()).catch(() => {
+        if (this._lastSyncedServicePresetsSig === sig) {
+          this._lastSyncedServicePresetsSig = prevSig;
+        }
+      });
+    }
+  }
+
   _applyBackendPayload(payload) {
     if (!payload || typeof payload !== "object") return;
     if (payload.global_settings && typeof payload.global_settings === "object") {
@@ -3114,6 +3151,7 @@ class AetherPianoCard extends HTMLElement {
       const wasBroadcasting = Boolean(this._piano?.is_broadcasting);
       this._piano = nextPiano;
       this._backendHydrated = true;
+      this._syncHaServiceDescriptionsForPresets(nextPiano.presets);
 
       if (!wasBroadcasting && nextPiano.is_broadcasting) {
         this._confirmPendingHaptic("start", "success");
@@ -3363,6 +3401,9 @@ class AetherPianoCard extends HTMLElement {
 
     try {
       if (this._hass && typeof this._hass.callWS === "function") {
+        if (this._lastSyncedServicePresetsSig === undefined) {
+          this._syncHaServiceDescriptionsForPresets(this._piano?.presets);
+        }
         const res = await this._hass.callWS({
           type: `${INTEGRATION_DOMAIN}/mutate`,
           action: "delete_preset",
@@ -3371,6 +3412,8 @@ class AetherPianoCard extends HTMLElement {
         });
         if (res?.state) {
           this._applyBackendPayload(res.state);
+        } else {
+          this._syncHaServiceDescriptionsForPresets(this._piano?.presets, true);
         }
         if (this._previewPlaying) {
           this._refreshActiveBrowserPreview();
@@ -3767,6 +3810,9 @@ class AetherPianoCard extends HTMLElement {
 
     try {
       if (this._hass && typeof this._hass.callWS === "function") {
+        if (this._lastSyncedServicePresetsSig === undefined) {
+          this._syncHaServiceDescriptionsForPresets(presets);
+        }
         const res = await this._hass.callWS({
           type: `${INTEGRATION_DOMAIN}/mutate`,
           action: mode === "rename" ? "rename_preset" : "save_preset",
@@ -3778,6 +3824,8 @@ class AetherPianoCard extends HTMLElement {
         });
         if (res?.state) {
           this._applyBackendPayload(res.state);
+        } else {
+          this._syncHaServiceDescriptionsForPresets(this._piano?.presets, true);
         }
       } else if (mode === "rename") {
         this._piano.presets = presets.map((p) =>
@@ -7135,7 +7183,7 @@ if (!window.customCards.some((card) => card.type === CARD_TAG)) {
     name: CARD_TITLE,
     description: CARD_DESCRIPTION,
     preview: true,
-    documentationURL: "https://github.com/neural-tinker/forge-ha",
+    documentationURL: "https://github.com/neural-tinker/aether-piano",
   });
 }
 

@@ -30,6 +30,69 @@ start:
           step: 5
           unit_of_measurement: "min"
           mode: "box"
+random:
+  name: "Play one-time random recital"
+  description: "Start a one-time randomized solo classical piano recital across personas, phrasing tempo, salon resonance, and hammer voicing that automatically reverts to saved settings when stopped."
+  target:
+    entity:
+      domain: "media_player"
+  fields:
+    dynamic_mode:
+      name: "Dynamic mode"
+      description: "Optional Daytime or Nighttime dynamic mode override for this random session."
+      required: false
+      example: "daytime"
+      selector:
+        select:
+          options:
+            - "daytime"
+            - "nighttime"
+    volume_level:
+      name: "Speaker volume (%)"
+      description: "Optional speaker volume percentage (0 to 100) applied on start."
+      required: false
+      example: 45
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+          mode: "slider"
+    duration_minutes:
+      name: "Auto-stop timer"
+      description: "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720)."
+      required: false
+      example: 60
+      selector:
+        number:
+          min: 0
+          max: 720
+          step: 15
+          unit_of_measurement: "min"
+          mode: "box"
+    fade_in_seconds:
+      name: "Fade-in duration"
+      description: "Cosine S-curve PCM fade-in duration in seconds (1 to 12)."
+      required: false
+      example: 3
+      selector:
+        number:
+          min: 1
+          max: 12
+          step: 1
+          unit_of_measurement: "s"
+          mode: "slider"
+    watchdog_mode:
+      name: "Watchdog mode"
+      description: "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+      required: false
+      example: "strict"
+      selector:
+        select:
+          options:
+            - "strict"
+            - "aggressive"
 stop:
   name: "Stop classical piano stream"
   description: "Smoothly fade out and stop Aether Piano playback on target or all active speakers and return the synthesis engine to 0% CPU dormancy."
@@ -50,9 +113,24 @@ stop:
           step: 0.5
           unit_of_measurement: "s"
           mode: "slider"
-random:
-  name: "Random"
-  description: "Execute the aether_piano.random action."
 set_dynamics:
-  name: "Set dynamics"
-  description: "Execute the aether_piano.set_dynamics action."
+  name: "Set dynamic mode"
+  description: "Switch live between Daytime natural piano dynamics and Nighttime peak clamping (with optional slow high-shelf roll-off) without interrupting active streams."
+  fields:
+    dynamic_mode:
+      name: "Dynamic mode"
+      description: "Daytime natural phrase swells or Nighttime peak clamping."
+      required: true
+      example: "nighttime"
+      selector:
+        select:
+          options:
+            - "daytime"
+            - "nighttime"
+    night_high_shelf:
+      name: "Nighttime high-shelf roll-off"
+      description: "Enable gentle high-frequency warmth roll-off while Nighttime mode is active."
+      required: false
+      example: true
+      selector:
+        boolean: {}

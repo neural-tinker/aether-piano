@@ -359,18 +359,18 @@ SET_DYNAMICS_UI_DESCRIPTION: Final[dict[str, Any]] = {
         "(with optional slow high-shelf roll-off) without interrupting active streams."
     ),
     "fields": {
-        ATTR_DYNAMIC_MODE: {
+        "dynamic_mode": {
             "name": "Dynamic mode",
             "description": "Daytime natural phrase swells or Nighttime peak clamping.",
             "required": True,
             "example": "nighttime",
             "selector": {
                 "select": {
-                    "options": DYNAMIC_MODE_OPTIONS,
+                    "options": ["daytime", "nighttime"],
                 }
             },
         },
-        ATTR_NIGHT_HIGH_SHELF: {
+        "night_high_shelf": {
             "name": "Nighttime high-shelf roll-off",
             "description": "Enable gentle high-frequency warmth roll-off while Nighttime mode is active.",
             "required": False,
@@ -395,33 +395,33 @@ RANDOM_UI_DESCRIPTION: Final[dict[str, Any]] = {
         }
     },
     "fields": {
-        ATTR_DYNAMIC_MODE: {
+        "dynamic_mode": {
             "name": "Dynamic mode",
             "description": "Optional Daytime or Nighttime dynamic mode override for this random session.",
             "required": False,
             "example": "daytime",
             "selector": {
                 "select": {
-                    "options": DYNAMIC_MODE_OPTIONS,
+                    "options": ["daytime", "nighttime"],
                 }
             },
         },
-        ATTR_VOLUME_LEVEL: {
+        "volume_level": {
             "name": "Speaker volume (%)",
             "description": "Optional speaker volume percentage (0 to 100) applied on start.",
             "required": False,
             "example": 45,
             "selector": {
                 "number": {
-                    "min": MIN_VOLUME_LEVEL,
-                    "max": MAX_VOLUME_LEVEL,
+                    "min": 0,
+                    "max": 100,
                     "step": 1,
                     "unit_of_measurement": "%",
                     "mode": "slider",
                 }
             },
         },
-        ATTR_DURATION_MINUTES: {
+        "duration_minutes": {
             "name": "Auto-stop timer",
             "description": "Minutes until automatic fade-out begins (0 for continuous playback, or 15 to 720).",
             "required": False,
@@ -429,36 +429,36 @@ RANDOM_UI_DESCRIPTION: Final[dict[str, Any]] = {
             "selector": {
                 "number": {
                     "min": 0,
-                    "max": MAX_DURATION_MINUTES,
+                    "max": 720,
                     "step": 15,
                     "unit_of_measurement": "min",
                     "mode": "box",
                 }
             },
         },
-        ATTR_FADE_IN_SECONDS: {
+        "fade_in_seconds": {
             "name": "Fade-in duration",
             "description": "Cosine S-curve PCM fade-in duration in seconds (1 to 12).",
             "required": False,
-            "example": DEFAULT_FADE_IN_SECONDS,
+            "example": 3,
             "selector": {
                 "number": {
-                    "min": MIN_FADE_IN_SECONDS,
-                    "max": MAX_FADE_IN_SECONDS,
+                    "min": 1,
+                    "max": 12,
                     "step": 1,
                     "unit_of_measurement": "s",
                     "mode": "slider",
                 }
             },
         },
-        ATTR_WATCHDOG_MODE: {
+        "watchdog_mode": {
             "name": "Watchdog mode",
             "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped).",
             "required": False,
-            "example": DEFAULT_WATCHDOG_MODE,
+            "example": "strict",
             "selector": {
                 "select": {
-                    "options": WATCHDOG_MODE_OPTIONS,
+                    "options": ["strict", "aggressive"],
                 }
             },
         },
