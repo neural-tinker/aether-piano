@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 import ipaddress
 import logging
 import math
@@ -257,6 +258,8 @@ class ManagedSubscriber:
     watchdog_mode: str
     duration_minutes: int | None
     last_known_volume: float | None = None
+    pre_mute_volume: float | None = None
+    volume_muted_for_recovery: bool = False
     state: str = SubscriberState.STARTING.value
     reconnect_count: int = 0
     consecutive_failures: int = 0
@@ -317,6 +320,9 @@ class PianoSpeakerWatchdog:
         self._http_drop_grace_seconds = max(0.0, float(http_drop_grace_seconds))
 
         self._subscribers: dict[str, ManagedSubscriber] = {}
+        self._starting_targets: set[str] = set()
+        self._canceled_start_targets: set[str] = set()
+        self._cancel_all_starts: bool = False
         self._total_reconnects: int = 0
         self._last_error: str | None = None
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=40)
@@ -393,7 +399,11 @@ class PianoSpeakerWatchdog:
         return f"{base_url}{signed_path}", base_url
 
     async def _async_set_speaker_volume(
-        self, entity_id: str, volume_level: float
+        self,
+        entity_id: str,
+        volume_level: float,
+        *,
+        record_known: bool = True,
     ) -> None:
         """Safely invoke `media_player.volume_set` (`0.0..1.0`) without crashing if unsupported."""
         clamped = round(clamp_float(volume_level, 0.0, 1.0), 3)
@@ -404,9 +414,10 @@ class PianoSpeakerWatchdog:
                 {"entity_id": entity_id, "volume_level": clamped},
                 blocking=True,
             )
-            managed = self._subscribers.get(entity_id)
-            if managed is not None:
-                managed.last_known_volume = clamped
+            if record_known:
+                managed = self._subscribers.get(entity_id)
+                if managed is not None:
+                    managed.last_known_volume = clamped
         except Exception as err:
             _LOGGER.debug(
                 "Volume set skipped or unsupported on %s (level=%.2f): %s",
@@ -430,7 +441,10 @@ class PianoSpeakerWatchdog:
             else list(self._subscribers.keys())
         )
         for eid in targets:
-            await self._async_set_speaker_volume(eid, norm_level)
+            managed = self._subscribers.get(eid)
+            if managed is not None and managed.pre_mute_volume is not None:
+                managed.pre_mute_volume = round(norm_level, 3)
+            await self._async_set_speaker_volume(eid, norm_level, record_known=True)
 
     def _read_current_speaker_volume(self, entity_id: str) -> float | None:
         st = self.hass.states.get(entity_id)
@@ -460,7 +474,12 @@ class PianoSpeakerWatchdog:
 
     def _cancel_task(self, task: asyncio.Task[None] | None) -> None:
         current = asyncio.current_task()
-        if task is not None and not task.done() and task is not current:
+        if (
+            task is not None
+            and not task.done()
+            and task is not current
+            and getattr(task, "cancelling", lambda: 0)() == 0
+        ):
             task.cancel()
 
     def _arm_startup_verification(
@@ -567,16 +586,15 @@ class PianoSpeakerWatchdog:
         if not targets:
             raise HomeAssistantError("At least one media_player speaker target is required.")
 
-        cfg = self._config_getter()
-        max_subs = int(
-            clamp_float(
-                float(cfg.get(CONF_MAX_SUBSCRIBERS, DEFAULT_MAX_SUBSCRIBERS)),
-                MIN_MAX_SUBSCRIBERS,
-                MAX_MAX_SUBSCRIBERS,
-            )
-        )
-
         async with self._lock:
+            cfg = self._config_getter()
+            max_subs = int(
+                clamp_float(
+                    float(cfg.get(CONF_MAX_SUBSCRIBERS, DEFAULT_MAX_SUBSCRIBERS)),
+                    MIN_MAX_SUBSCRIBERS,
+                    MAX_MAX_SUBSCRIBERS,
+                )
+            )
             new_targets = [eid for eid in targets if eid not in self._subscribers]
             if len(self._subscribers) + len(new_targets) > max_subs:
                 raise HomeAssistantError(
@@ -584,154 +602,312 @@ class PianoSpeakerWatchdog:
                 )
 
             self._last_error = None
+            self._cancel_all_starts = False
+            for eid in targets:
+                self._starting_targets.add(eid)
+                self._canceled_start_targets.discard(eid)
 
-            if not self.broadcaster.is_broadcasting:
-                self._total_reconnects = 0
-                if params_override is not None:
-                    params = params_override.normalized()
-                elif self._on_wake_params is not None:
-                    params = self._on_wake_params().normalized()
+            try:
+                if not self.broadcaster.is_active_or_waking:
+                    self._total_reconnects = 0
+                    if params_override is not None:
+                        params = params_override.normalized()
+                    elif self._on_wake_params is not None:
+                        params = self._on_wake_params().normalized()
+                    else:
+                        params = self.broadcaster.effective_params
                 else:
-                    params = self.broadcaster.effective_params
-            else:
-                if params_override is not None:
-                    params = params_override.normalized()
-                    self.broadcaster.update_params(params)
-                else:
-                    params = self.broadcaster.effective_params
+                    if params_override is not None:
+                        params = params_override.normalized()
+                        self.broadcaster.update_params(params)
+                    else:
+                        params = self.broadcaster.effective_params
 
-            resolved_fade_in = int(
-                clamp_float(
-                    float(
-                        fade_in_seconds
-                        if fade_in_seconds is not None
-                        else cfg.get(CONF_FADE_IN_SECONDS, DEFAULT_FADE_IN_SECONDS)
-                    ),
-                    MIN_FADE_IN_SECONDS,
-                    MAX_FADE_IN_SECONDS,
-                )
-            )
-            resolved_mode = str(
-                watchdog_mode
-                or cfg.get(CONF_WATCHDOG_MODE)
-                or DEFAULT_WATCHDOG_MODE
-            )
-            if resolved_mode not in (
-                WatchdogMode.STRICT.value,
-                WatchdogMode.AGGRESSIVE.value,
-            ):
-                resolved_mode = DEFAULT_WATCHDOG_MODE
-
-            resolved_duration: int | None = None
-            if duration_minutes is not None:
-                dur_int = int(
+                resolved_fade_in = int(
                     clamp_float(
-                        float(duration_minutes),
-                        MIN_DURATION_MINUTES,
-                        MAX_DURATION_MINUTES,
+                        float(
+                            fade_in_seconds
+                            if fade_in_seconds is not None
+                            else cfg.get(CONF_FADE_IN_SECONDS, DEFAULT_FADE_IN_SECONDS)
+                        ),
+                        MIN_FADE_IN_SECONDS,
+                        MAX_FADE_IN_SECONDS,
                     )
                 )
-                if dur_int > 0:
-                    resolved_duration = dur_int
+                resolved_mode = str(
+                    watchdog_mode
+                    or cfg.get(CONF_WATCHDOG_MODE)
+                    or DEFAULT_WATCHDOG_MODE
+                )
+                if resolved_mode not in (
+                    WatchdogMode.STRICT.value,
+                    WatchdogMode.AGGRESSIVE.value,
+                ):
+                    resolved_mode = DEFAULT_WATCHDOG_MODE
 
-            started: list[str] = []
-            for entity_id in targets:
-                if volume_percent is not None:
-                    await self._async_set_speaker_volume(
-                        entity_id, clamp_float(volume_percent / 100.0, 0.0, 1.0)
+                resolved_duration: int | None = None
+                if duration_minutes is not None:
+                    dur_int = int(
+                        clamp_float(
+                            float(duration_minutes),
+                            MIN_DURATION_MINUTES,
+                            MAX_DURATION_MINUTES,
+                        )
                     )
-                observed_vol = self._read_current_speaker_volume(entity_id)
-                existing = self._subscribers.get(entity_id)
-                if existing is not None and not existing.disarmed:
-                    st_now = self.hass.states.get(entity_id)
-                    ha_playing = (
-                        st_now is not None
-                        and st_now.state.strip().lower() in ("playing", "buffering")
-                    )
-                    cur_existing = self.broadcaster.get_subscriber_by_entity(entity_id)
-                    http_alive = bool(cur_existing and cur_existing.stream_connected)
+                    if dur_int > 0:
+                        resolved_duration = dur_int
 
-                    if observed_vol is not None:
-                        existing.last_known_volume = observed_vol
-                    existing.watchdog_mode = resolved_mode
-                    existing.duration_minutes = resolved_duration
-                    self._arm_sleep_timer(existing)
+                explicit_vol: float | None = (
+                    clamp_float(volume_percent / 100.0, 0.0, 1.0)
+                    if volume_percent is not None
+                    else None
+                )
 
-                    if ha_playing or http_alive:
-                        self._record_event(entity_id, "refreshed", f"mode={resolved_mode}")
-                        started.append(entity_id)
+                started: list[str] = []
+                for entity_id in targets:
+                    if (
+                        self._cancel_all_starts
+                        or entity_id in self._canceled_start_targets
+                    ):
+                        self._canceled_start_targets.discard(entity_id)
                         continue
 
-                    rotated = self.broadcaster.rotate_reconnect_token(
-                        entity_id, fade_in_seconds=resolved_fade_in
-                    )
-                    if rotated is not None:
-                        existing.stream_token = rotated.stream_token
-                        existing.launching = True
-                        existing.has_played = False
-                        existing.stream_ever_connected = False
-                        existing.state = SubscriberState.STARTING.value
-                        stream_url, base_url = await self._async_build_signed_stream_url(
-                            rotated
+                    existing = self._subscribers.get(entity_id)
+                    was_recovering = False
+                    was_muted_for_recovery = False
+                    if existing is not None:
+                        was_recovering = bool(
+                            existing.recovery_task is not None
+                            and not existing.recovery_task.done()
                         )
+                        was_muted_for_recovery = bool(
+                            existing.volume_muted_for_recovery
+                        )
+                        if explicit_vol is not None and (
+                            existing.pre_mute_volume is not None
+                            or existing.volume_muted_for_recovery
+                        ):
+                            existing.pre_mute_volume = round(explicit_vol, 3)
+
+                        pending_existing: list[asyncio.Task[None]] = []
+                        cur_task = asyncio.current_task()
+                        for t_attr in (
+                            "recovery_task",
+                            "drop_grace_task",
+                            "startup_task",
+                        ):
+                            t_obj = getattr(existing, t_attr, None)
+                            if (
+                                t_obj is not None
+                                and not t_obj.done()
+                                and t_obj is not cur_task
+                            ):
+                                self._cancel_task(t_obj)
+                                pending_existing.append(t_obj)
+                            setattr(existing, t_attr, None)
+                        if pending_existing:
+                            await asyncio.gather(
+                                *pending_existing, return_exceptions=True
+                            )
+
+                    if (
+                        self._cancel_all_starts
+                        or entity_id in self._canceled_start_targets
+                    ):
+                        self._canceled_start_targets.discard(entity_id)
+                        if entity_id in self._subscribers:
+                            await self._async_cleanup_single_locked(
+                                entity_id, call_media_stop=True
+                            )
+                        continue
+
+                    if explicit_vol is not None:
+                        await self._async_set_speaker_volume(
+                            entity_id, explicit_vol, record_known=True
+                        )
+
+                    observed_vol = self._read_current_speaker_volume(entity_id)
+                    existing = self._subscribers.get(entity_id)
+                    if existing is not None and not existing.disarmed:
+                        st_now = self.hass.states.get(entity_id)
+                        ha_playing = (
+                            st_now is not None
+                            and st_now.state.strip().lower()
+                            in ("playing", "buffering")
+                        )
+                        cur_existing = self.broadcaster.get_subscriber_by_entity(
+                            entity_id
+                        )
+                        http_alive = bool(
+                            cur_existing and cur_existing.stream_connected
+                        )
+
+                        if (
+                            observed_vol is not None
+                            and explicit_vol is None
+                            and not was_muted_for_recovery
+                            and not existing.volume_muted_for_recovery
+                        ):
+                            existing.last_known_volume = observed_vol
+                        existing.watchdog_mode = resolved_mode
+                        existing.duration_minutes = resolved_duration
+                        self._arm_sleep_timer(existing)
+
+                        if (ha_playing or http_alive) and not was_recovering:
+                            self._record_event(
+                                entity_id, "refreshed", f"mode={resolved_mode}"
+                            )
+                            started.append(entity_id)
+                            continue
+
+                        rotated = self.broadcaster.rotate_reconnect_token(
+                            entity_id, fade_in_seconds=resolved_fade_in
+                        )
+                        if rotated is not None:
+                            existing.stream_token = rotated.stream_token
+                            existing.launching = True
+                            existing.has_played = False
+                            existing.stream_ever_connected = False
+                            existing.consecutive_failures = 0
+                            existing.saw_unavailable = False
+                            existing.abnormal_http_drop = False
+                            existing.state = SubscriberState.STARTING.value
+                            stream_url, base_url = (
+                                await self._async_build_signed_stream_url(rotated)
+                            )
+                            if (
+                                self._cancel_all_starts
+                                or entity_id in self._canceled_start_targets
+                            ):
+                                self._canceled_start_targets.discard(entity_id)
+                                await self._async_cleanup_single_locked(
+                                    entity_id, call_media_stop=True
+                                )
+                                continue
+                            await self._async_play_live_stream(entity_id, stream_url)
+                            if (
+                                self._cancel_all_starts
+                                or entity_id in self._canceled_start_targets
+                            ):
+                                self._canceled_start_targets.discard(entity_id)
+                                await self._async_cleanup_single_locked(
+                                    entity_id, call_media_stop=True
+                                )
+                                continue
+                            self._sync_post_launch_entity_state(existing)
+                            self._arm_startup_verification(existing, base_url)
+                            self._record_event(
+                                entity_id,
+                                "restarted_idle_subscriber",
+                                f"mode={resolved_mode}",
+                            )
+                            started.append(entity_id)
+                            continue
+
+                    try:
+                        cursor = await self.hass.async_add_executor_job(
+                            partial(
+                                self.broadcaster.subscribe_speaker,
+                                entity_id,
+                                params,
+                                fade_in_seconds=resolved_fade_in,
+                            )
+                        )
+                    except RuntimeError as err:
+                        if (
+                            self._cancel_all_starts
+                            or entity_id in self._canceled_start_targets
+                        ):
+                            self._canceled_start_targets.discard(entity_id)
+                            continue
+                        raise HomeAssistantError(
+                            f"Failed waking Aether Piano on {entity_id}: {err}"
+                        ) from err
+
+                    if (
+                        self._cancel_all_starts
+                        or entity_id in self._canceled_start_targets
+                    ):
+                        self._canceled_start_targets.discard(entity_id)
+                        thread_to_join = self.broadcaster.detach_subscriber(entity_id)
+                        if thread_to_join is not None:
+                            await self.hass.async_add_executor_job(
+                                self.broadcaster.join_worker_thread, thread_to_join
+                            )
+                        continue
+
+                    managed = ManagedSubscriber(
+                        entity_id=entity_id,
+                        subscriber_id=cursor.subscriber_id,
+                        stream_token=cursor.stream_token,
+                        fade_in_seconds=resolved_fade_in,
+                        watchdog_mode=resolved_mode,
+                        duration_minutes=resolved_duration,
+                        last_known_volume=observed_vol,
+                        launching=True,
+                        has_played=False,
+                        stream_ever_connected=False,
+                    )
+                    managed.unsub_state_listener = async_track_state_change_event(
+                        self.hass,
+                        [entity_id],
+                        self._make_state_listener(entity_id),
+                    )
+                    self._subscribers[entity_id] = managed
+                    self._arm_sleep_timer(managed)
+
+                    stream_url, base_url = await self._async_build_signed_stream_url(
+                        cursor
+                    )
+                    if (
+                        self._cancel_all_starts
+                        or entity_id in self._canceled_start_targets
+                    ):
+                        self._canceled_start_targets.discard(entity_id)
+                        await self._async_cleanup_single_locked(
+                            entity_id, call_media_stop=False
+                        )
+                        continue
+                    try:
                         await self._async_play_live_stream(entity_id, stream_url)
-                        self._sync_post_launch_entity_state(existing)
-                        self._arm_startup_verification(existing, base_url)
+                        if (
+                            self._cancel_all_starts
+                            or entity_id in self._canceled_start_targets
+                        ):
+                            self._canceled_start_targets.discard(entity_id)
+                            await self._async_cleanup_single_locked(
+                                entity_id, call_media_stop=True
+                            )
+                            continue
+                        self._sync_post_launch_entity_state(managed)
+                        self._arm_startup_verification(managed, base_url)
                         self._record_event(
-                            entity_id, "restarted_idle_subscriber", f"mode={resolved_mode}"
+                            entity_id,
+                            "started",
+                            f"mode={resolved_mode}, base={base_url}",
                         )
                         started.append(entity_id)
-                        continue
-
-                cursor = self.broadcaster.subscribe_speaker(
-                    entity_id,
-                    params,
-                    fade_in_seconds=resolved_fade_in,
-                )
-                managed = ManagedSubscriber(
-                    entity_id=entity_id,
-                    subscriber_id=cursor.subscriber_id,
-                    stream_token=cursor.stream_token,
-                    fade_in_seconds=resolved_fade_in,
-                    watchdog_mode=resolved_mode,
-                    duration_minutes=resolved_duration,
-                    last_known_volume=observed_vol,
-                    launching=True,
-                    has_played=False,
-                    stream_ever_connected=False,
-                )
-                managed.unsub_state_listener = async_track_state_change_event(
-                    self.hass,
-                    [entity_id],
-                    self._make_state_listener(entity_id),
-                )
-                self._subscribers[entity_id] = managed
-                self._arm_sleep_timer(managed)
-
-                stream_url, base_url = await self._async_build_signed_stream_url(cursor)
-                try:
-                    await self._async_play_live_stream(entity_id, stream_url)
-                    self._sync_post_launch_entity_state(managed)
-                    self._arm_startup_verification(managed, base_url)
-                    self._record_event(
-                        entity_id,
-                        "started",
-                        f"mode={resolved_mode}, base={base_url}",
-                    )
-                    started.append(entity_id)
-                except Exception as err:
-                    _LOGGER.warning(
-                        "Initial play_media failed for %s (%s); cleaning up subscriber",
-                        entity_id,
-                        err,
-                    )
-                    self._last_error = f"Failed starting Aether Piano on {entity_id}: {err}"
-                    await self._async_cleanup_single_locked(
-                        entity_id, call_media_stop=False
-                    )
-                    raise HomeAssistantError(
-                        f"Failed starting Aether Piano on {entity_id}: {err}"
-                    ) from err
+                    except Exception as err:
+                        _LOGGER.warning(
+                            "Initial play_media failed for %s (%s); cleaning up subscriber",
+                            entity_id,
+                            err,
+                        )
+                        self._last_error = (
+                            f"Failed starting Aether Piano on {entity_id}: {err}"
+                        )
+                        await self._async_cleanup_single_locked(
+                            entity_id, call_media_stop=False
+                        )
+                        raise HomeAssistantError(
+                            f"Failed starting Aether Piano on {entity_id}: {err}"
+                        ) from err
+            finally:
+                for eid in targets:
+                    self._starting_targets.discard(eid)
+                    self._canceled_start_targets.discard(eid)
+                if not self._starting_targets:
+                    self._cancel_all_starts = False
 
         self._emit_change()
         return started
@@ -780,7 +956,10 @@ class PianoSpeakerWatchdog:
             new_state_obj = event.data.get("new_state")
             if new_state_obj is None:
                 return
-            if managed.state != SubscriberState.RECOVERING.value:
+            if (
+                managed.state != SubscriberState.RECOVERING.value
+                and not managed.volume_muted_for_recovery
+            ):
                 raw_vol = new_state_obj.attributes.get("volume_level")
                 if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)):
                     managed.last_known_volume = clamp_float(float(raw_vol), 0.0, 1.0)
@@ -962,11 +1141,20 @@ class PianoSpeakerWatchdog:
     async def _async_recover_speaker(
         self, entity_id: str, *, reason: str
     ) -> None:
+        managed_ref = self._subscribers.get(entity_id)
+        restore_volume: float | None = (
+            managed_ref.pre_mute_volume if managed_ref is not None else None
+        )
+        volume_altered = bool(
+            managed_ref is not None and managed_ref.volume_muted_for_recovery
+        )
+
         try:
             while True:
                 managed = self._subscribers.get(entity_id)
                 if managed is None or managed.disarmed:
                     return
+                managed_ref = managed
 
                 cfg = self._config_getter()
                 max_retries = int(
@@ -1005,6 +1193,7 @@ class PianoSpeakerWatchdog:
                 managed = self._subscribers.get(entity_id)
                 if managed is None or managed.disarmed:
                     return
+                managed_ref = managed
 
                 cursor = self.broadcaster.rotate_reconnect_token(
                     entity_id, fade_in_seconds=managed.fade_in_seconds
@@ -1015,17 +1204,34 @@ class PianoSpeakerWatchdog:
                 managed.launching = True
                 managed.has_played = False
                 managed.stream_ever_connected = False
-                current_vol = self._read_current_speaker_volume(entity_id)
-                if current_vol is not None:
-                    managed.last_known_volume = current_vol
-                saved_volume = managed.last_known_volume
+
+                # Capture pre-mute speaker volume once before the very first recovery mute;
+                # never overwrite it with 0.0 or intermediate ramp steps across retry attempts.
+                if restore_volume is None and not volume_altered:
+                    if managed.pre_mute_volume is not None:
+                        restore_volume = managed.pre_mute_volume
+                    else:
+                        current_vol = self._read_current_speaker_volume(entity_id)
+                        if current_vol is not None:
+                            managed.last_known_volume = current_vol
+                            restore_volume = current_vol
+                        else:
+                            restore_volume = managed.last_known_volume
+                    managed.pre_mute_volume = restore_volume
+                elif managed.pre_mute_volume is not None:
+                    restore_volume = managed.pre_mute_volume
+
                 stream_url, base_url = await self._async_build_signed_stream_url(
                     cursor
                 )
 
                 try:
-                    if saved_volume is not None and saved_volume > 0.0:
-                        await self._async_set_speaker_volume(entity_id, 0.0)
+                    if restore_volume is not None and restore_volume > 0.0:
+                        volume_altered = True
+                        managed.volume_muted_for_recovery = True
+                        await self._async_set_speaker_volume(
+                            entity_id, 0.0, record_known=False
+                        )
 
                     await self._async_play_live_stream(entity_id, stream_url)
                     managed.launching = False
@@ -1034,7 +1240,7 @@ class PianoSpeakerWatchdog:
                     managed.reconnect_count += 1
                     self._total_reconnects += 1
 
-                    if saved_volume is not None and saved_volume > 0.0:
+                    if restore_volume is not None and restore_volume > 0.0:
                         if self._chime_silence_seconds > 0.0:
                             await asyncio.sleep(self._chime_silence_seconds)
 
@@ -1045,13 +1251,26 @@ class PianoSpeakerWatchdog:
                         for step_idx in range(1, steps + 1):
                             if managed.disarmed or entity_id not in self._subscribers:
                                 return
+                            target_vol = (
+                                managed.pre_mute_volume
+                                if managed.pre_mute_volume is not None
+                                else restore_volume
+                            )
+                            restore_volume = target_vol
                             frac = 0.5 - 0.5 * math.cos(
                                 math.pi * (step_idx / steps)
                             )
+                            is_final_step = step_idx == steps
                             await self._async_set_speaker_volume(
-                                entity_id, saved_volume * frac
+                                entity_id,
+                                target_vol * frac,
+                                record_known=is_final_step,
                             )
-                            if step_delay > 0.0 and step_idx < steps:
+                            if is_final_step:
+                                volume_altered = False
+                                managed.volume_muted_for_recovery = False
+                                managed.pre_mute_volume = None
+                            elif step_delay > 0.0:
                                 await asyncio.sleep(step_delay)
 
                     st_after = self.hass.states.get(entity_id)
@@ -1094,6 +1313,23 @@ class PianoSpeakerWatchdog:
                     )
         except asyncio.CancelledError:
             return
+        finally:
+            if managed_ref is not None and managed_ref.pre_mute_volume is not None:
+                restore_volume = managed_ref.pre_mute_volume
+            if (
+                volume_altered
+                and restore_volume is not None
+                and restore_volume > 0.0
+            ):
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.shield(
+                        self._async_set_speaker_volume(
+                            entity_id, restore_volume, record_known=True
+                        )
+                    )
+            if managed_ref is not None:
+                managed_ref.volume_muted_for_recovery = False
+                managed_ref.pre_mute_volume = None
 
     async def _async_handle_clean_external_stop(self, entity_id: str) -> None:
         async with self._lock:
@@ -1108,12 +1344,36 @@ class PianoSpeakerWatchdog:
     ) -> list[str]:
         """Disarm watchdogs, apply smooth fade-out, stop `media_player`s, and auto-sleep."""
         clamped_fade = max(MIN_STOP_FADE_SECONDS, float(fade_out_seconds))
-        if entity_ids is not None:
-            targets = [eid for eid in entity_ids if eid in self._subscribers]
-        else:
-            targets = list(self._subscribers.keys())
+        requested_eids = (
+            [
+                eid.strip()
+                for eid in entity_ids
+                if isinstance(eid, str) and eid.strip()
+            ]
+            if entity_ids is not None
+            else None
+        )
 
-        if not targets:
+        waking_matches: list[str] = []
+        if requested_eids is None:
+            if self._starting_targets or self.broadcaster.is_waking:
+                self._cancel_all_starts = True
+                waking_matches = list(self._starting_targets)
+                if not self._subscribers:
+                    thread_to_join = self.broadcaster.detach_all_for_shutdown()
+                    if thread_to_join is not None:
+                        await self.hass.async_add_executor_job(
+                            self.broadcaster.join_worker_thread, thread_to_join
+                        )
+            targets = list(self._subscribers.keys())
+        else:
+            for eid in requested_eids:
+                if eid in self._starting_targets:
+                    self._canceled_start_targets.add(eid)
+                    waking_matches.append(eid)
+            targets = [eid for eid in requested_eids if eid in self._subscribers]
+
+        if not targets and not waking_matches:
             return []
 
         for eid in targets:
@@ -1137,18 +1397,25 @@ class PianoSpeakerWatchdog:
             )
             for eid in targets
         )
-        if clamped_fade > 0.0 and connected_any:
+        if targets and clamped_fade > 0.0 and connected_any:
             await asyncio.sleep(min(clamped_fade, MAX_FADE_OUT_MINUTES * 60.0))
-        elif clamped_fade > 0.0:
+        elif targets and clamped_fade > 0.0:
             await asyncio.sleep(min(clamped_fade, 0.05))
 
         stopped: list[str] = []
         async with self._lock:
-            for eid in targets:
-                if eid in self._subscribers:
-                    await self._async_cleanup_single_locked(
-                        eid, call_media_stop=True
-                    )
+            cleanup_targets = (
+                list(self._subscribers.keys())
+                if requested_eids is None
+                else [eid for eid in requested_eids if eid in self._subscribers]
+            )
+            for eid in cleanup_targets:
+                await self._async_cleanup_single_locked(
+                    eid, call_media_stop=True
+                )
+                stopped.append(eid)
+            for eid in waking_matches:
+                if eid not in stopped:
                     stopped.append(eid)
 
         self._emit_change()
@@ -1158,6 +1425,8 @@ class PianoSpeakerWatchdog:
         self, entity_id: str, *, call_media_stop: bool
     ) -> None:
         managed = self._subscribers.pop(entity_id, None)
+        tasks_to_await: list[asyncio.Task[None]] = []
+        current = asyncio.current_task()
         if managed is not None:
             managed.disarmed = True
             if managed.unsub_state_listener is not None:
@@ -1170,9 +1439,15 @@ class PianoSpeakerWatchdog:
                 managed.startup_task,
                 managed.drop_grace_task,
             ):
-                self._cancel_task(task)
+                if task is not None and not task.done() and task is not current:
+                    self._cancel_task(task)
+                    tasks_to_await.append(task)
 
-        self.broadcaster.unsubscribe_speaker(entity_id)
+        thread_to_join = self.broadcaster.detach_subscriber(entity_id)
+        if thread_to_join is not None:
+            await self.hass.async_add_executor_job(
+                self.broadcaster.join_worker_thread, thread_to_join
+            )
 
         if call_media_stop:
             with suppress(Exception):
@@ -1182,6 +1457,10 @@ class PianoSpeakerWatchdog:
                     {"entity_id": entity_id},
                     blocking=True,
                 )
+
+        if tasks_to_await:
+            await asyncio.gather(*tasks_to_await, return_exceptions=True)
+
         self._record_event(entity_id, "stopped")
 
     async def async_shutdown(self) -> None:
@@ -1206,10 +1485,14 @@ class PianoSpeakerWatchdog:
                     managed.drop_grace_task,
                 ):
                     if task is not None and not task.done() and task is not current:
-                        task.cancel()
+                        self._cancel_task(task)
                         tasks_to_await.append(task)
 
             if tasks_to_await:
                 await asyncio.gather(*tasks_to_await, return_exceptions=True)
 
-            self.broadcaster.shutdown()
+            thread_to_join = self.broadcaster.detach_all_for_shutdown()
+            if thread_to_join is not None:
+                await self.hass.async_add_executor_job(
+                    self.broadcaster.join_worker_thread, thread_to_join
+                )

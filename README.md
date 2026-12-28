@@ -3,7 +3,7 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Pending%20Approval%20(Custom%20Repo)-f59e0b.svg?style=flat-square)](https://www.hacs.xyz/)
 [![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-0ea5e9.svg?style=flat-square)](https://neural-tinker.github.io/aether-piano/)
 [![Zero Helpers](https://img.shields.io/badge/Home%20Assistant-Zero%20Helpers-18BCF2.svg?style=flat-square)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-v1.0.1-10b981.svg?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.2-10b981.svg?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
 Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.
@@ -39,7 +39,7 @@ Procedural solo classical piano console with pure-NumPy string synthesis, multi-
 
 > [!CAUTION]
 > **Downloading via HACS or copying files into `custom_components/` only places the files on disk—the custom card will NOT appear until you add the integration!**
-> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Piano**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_piano_static/aether-piano.js?v=1.0.1` in Lovelace Dashboard Resources.
+> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Piano**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_piano_static/aether-piano.js?v=1.0.2` in Lovelace Dashboard Resources.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aether_piano)
 
@@ -79,13 +79,13 @@ card_height: 680
 | :--- | :--- | :--- | :--- |
 | `card_id` | `string` | Auto-generated | Unique card instance ID used for per-card UI settings (`localStorage` / `frontend/set_user_data`). |
 | `admin_lock` | `boolean` | `true` | Visible only to Home Assistant Admins at the top of the Settings Drawer; when checked, hides card settings and the Settings Gear from non-admin users. |
-| `admin_control_only` | `boolean` | `false` | Optional Admin-only lock restricting View-Mode playback, speaker, preset, and musical controls strictly to Home Assistant Admins. |
+| `admin_control_only` | `boolean` | `false` | Card-scoped Admin lock (synced from card YAML or the Settings Drawer to `.storage/aether_piano` `global_settings`) restricting View-Mode card playback, speaker, preset, headphone preview, and musical controls (`aether_piano/mutate`) strictly to Home Assistant Admins while leaving `aether_piano.*` services and Home Assistant entities open so household scripts and automations work without `Unauthorized` errors. |
 | `title` | `string` | `"Aether Piano"` | Header title displayed on the card. |
 | `show_header` | `boolean` | `true` | Show or hide the card header bar and live playback status pill. |
 | `haptics` | `boolean` | `true` | Enable native Home Assistant Companion App haptic feedback (`window` `haptic` events). |
 | `allow_character_handoffs` | `boolean` | `true` | Allow selecting 2–3 classical personas simultaneously in Section 1 for weighted Smart Cadential Hand-Offs across phrase boundaries (when `false`, locks Section 1 to single-persona switching). |
 | `default_speaker` | `string` | `""` | Optional default `media_player.*` entity ID pre-selected in the card's native `<ha-selector>` target speaker picker. |
-| `show_visualizer` | `boolean` | `true` | Show or hide the 4-chip legend bar and `60px` 4-trace Recital Horizon `<canvas>` visualizer. |
+| `show_visualizer` | `boolean` | `true` | Show or hide the 4-chip legend bar and `68px` 4-trace Recital Horizon `<canvas>` visualizer. |
 | `show_diagnostics` | `boolean` | `true` | Show or hide the bottom `24kHz PCM` synthesis speed, rolling phrase buffer, and watchdog reconnects strip. |
 | `height_mode` | `string` | `"auto"` | `"auto"` (fits controls naturally; full-screen on Panel & Cast), `"fullscreen"`, or `"fixed"`. |
 | `card_height` | `number` | `680` | Fixed card height in pixels (`420`–`980`, step `20`) when `height_mode` is `"fixed"`. |

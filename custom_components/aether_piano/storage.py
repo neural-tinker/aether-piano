@@ -414,11 +414,12 @@ class AetherPianoCoordinator:
         self._session_seed: int = secrets.SystemRandom().randint(1, 0x7FFFFFFF)
         self._preview_cache: dict[str, tuple[float, bytes]] = {}
         self._random_override: dict[str, Any] | None = None
+        self._starting_session_depth: int = 0
 
         self._data: dict[str, Any] = {
             "schema_version": STORAGE_VERSION,
             "revision": 1,
-            "global_settings": dict(DEFAULT_GLOBAL_SETTINGS),
+            "global_settings": copy.deepcopy(DEFAULT_GLOBAL_SETTINGS),
             "piano_settings": dict(DEFAULT_PIANO_SETTINGS),
             "presets": [_build_default_preset_entry()],
             "active_preset_id": DEFAULT_PRESET_ID,
@@ -436,10 +437,13 @@ class AetherPianoCoordinator:
         self.watchdog.set_config_getter(self.get_merged_config)
 
     def _effective_piano_settings(self) -> dict[str, Any]:
-        """Return active ephemeral random recital settings when broadcasting, else saved settings."""
-        if self._random_override is not None and self.broadcaster.is_broadcasting:
+        """Return active ephemeral random recital settings when broadcasting or waking, else saved settings."""
+        is_active = (
+            self.broadcaster.is_active_or_waking or self._starting_session_depth > 0
+        )
+        if self._random_override is not None and is_active:
             return self._random_override
-        if self._random_override is not None and not self.broadcaster.is_broadcasting:
+        if self._random_override is not None and not is_active:
             self._random_override = None
         return self._data["piano_settings"]
 
@@ -601,7 +605,7 @@ class AetherPianoCoordinator:
                 return
             stored = await self._store.async_load()
             if isinstance(stored, dict):
-                g_settings = dict(DEFAULT_GLOBAL_SETTINGS)
+                g_settings = copy.deepcopy(DEFAULT_GLOBAL_SETTINGS)
                 if isinstance(stored.get("global_settings"), dict):
                     if "admin_lock" in stored["global_settings"]:
                         g_settings["admin_lock"] = bool(
@@ -611,6 +615,20 @@ class AetherPianoCoordinator:
                         g_settings["admin_control_only"] = bool(
                             stored["global_settings"]["admin_control_only"]
                         )
+                    for map_key in (
+                        "yaml_admin_only_cards",
+                        "yaml_admin_override_sigs",
+                    ):
+                        raw_map = stored["global_settings"].get(map_key)
+                        if isinstance(raw_map, dict):
+                            cleaned_map: dict[str, str] = {}
+                            for raw_cid, raw_sig in raw_map.items():
+                                if len(cleaned_map) >= MAX_CARD_SETTINGS_ENTRIES:
+                                    break
+                                cid = _sanitize_slot_id(raw_cid, "")
+                                if cid:
+                                    cleaned_map[cid] = str(raw_sig or "")[:512]
+                            g_settings[map_key] = cleaned_map
                 p_settings = _normalize_piano_settings(stored.get("piano_settings"))
                 presets = _normalize_presets_list(stored.get("presets"))
                 valid_preset_ids = {str(p["id"]) for p in presets}
@@ -679,7 +697,7 @@ class AetherPianoCoordinator:
             await self._store.async_save(self._data)
 
         self._random_override = None
-        if self.broadcaster.is_broadcasting:
+        if self.broadcaster.is_active_or_waking:
             self.broadcaster.update_params(self.build_current_piano_params())
         self._notify_subscribers()
         return self.get_active_preset_entry()
@@ -702,7 +720,8 @@ class AetherPianoCoordinator:
             presets = _normalize_presets_list(self._data.get("presets"))
             base_settings = (
                 copy.deepcopy(self._random_override)
-                if self._random_override is not None and self.broadcaster.is_broadcasting
+                if self._random_override is not None
+                and self.broadcaster.is_active_or_waking
                 else copy.deepcopy(self._data["piano_settings"])
             )
             if isinstance(settings_override, dict):
@@ -801,7 +820,7 @@ class AetherPianoCoordinator:
 
         if recital_patched or self._random_override is not None:
             self._random_override = None
-            if self.broadcaster.is_broadcasting:
+            if self.broadcaster.is_active_or_waking:
                 self.broadcaster.update_params(self.build_current_piano_params())
 
         if schema_changed:
@@ -888,7 +907,7 @@ class AetherPianoCoordinator:
 
         if reverted_to_default:
             self._random_override = None
-            if self.broadcaster.is_broadcasting:
+            if self.broadcaster.is_active_or_waking:
                 self.broadcaster.update_params(self.build_current_piano_params())
 
         self.refresh_start_service_schema(notify_clients=True)
@@ -907,7 +926,8 @@ class AetherPianoCoordinator:
         """Start streaming using a named/ID preset (or current saved recital settings when omitted)."""
         await self.async_load()
         was_random = bool(
-            self._random_override is not None and self.broadcaster.is_broadcasting
+            self._random_override is not None
+            and self.broadcaster.is_active_or_waking
         )
 
         preset_applied = False
@@ -939,21 +959,24 @@ class AetherPianoCoordinator:
                 {CONF_TARGET_SPEAKERS: targets}, apply_volume_now=False
             )
 
-        params = self.build_current_piano_params(
-            new_seed=not self.broadcaster.is_broadcasting
-        )
+        active_now = self.broadcaster.is_active_or_waking
+        params = self.build_current_piano_params(new_seed=not active_now)
+        if active_now and (was_random or preset_applied):
+            self.broadcaster.update_params(params, splice_phrase=True)
         params_override: PianoParams | None = (
-            params
-            if (not self.broadcaster.is_broadcasting or was_random or preset_applied)
-            else None
+            params if (not active_now or was_random or preset_applied) else None
         )
-        started = await self.watchdog.async_start_speakers(
-            targets,
-            duration_minutes=duration_minutes,
-            fade_in_seconds=fade_in_seconds,
-            watchdog_mode=watchdog_mode,
-            params_override=params_override,
-        )
+        self._starting_session_depth += 1
+        try:
+            started = await self.watchdog.async_start_speakers(
+                targets,
+                duration_minutes=duration_minutes,
+                fade_in_seconds=fade_in_seconds,
+                watchdog_mode=watchdog_mode,
+                params_override=params_override,
+            )
+        finally:
+            self._starting_session_depth -= 1
         self._ensure_pulse_timer()
         self._notify_subscribers()
         return started
@@ -1031,21 +1054,25 @@ class AetherPianoCoordinator:
             night_high_shelf=bool(ephemeral[CONF_NIGHT_HIGH_SHELF]),
         ).normalized()
 
-        if self.broadcaster.is_broadcasting:
-            self.broadcaster.update_params(params, splice_phrase=True)
+        self._starting_session_depth += 1
+        try:
+            if self.broadcaster.is_active_or_waking:
+                self.broadcaster.update_params(params, splice_phrase=True)
 
-        started = await self.watchdog.async_start_speakers(
-            targets,
-            duration_minutes=duration_minutes,
-            fade_in_seconds=fade_in_seconds,
-            watchdog_mode=watchdog_mode,
-            volume_percent=(
-                float(ephemeral[CONF_VOLUME_LEVEL])
-                if volume_level is not None
-                else None
-            ),
-            params_override=params,
-        )
+            started = await self.watchdog.async_start_speakers(
+                targets,
+                duration_minutes=duration_minutes,
+                fade_in_seconds=fade_in_seconds,
+                watchdog_mode=watchdog_mode,
+                volume_percent=(
+                    float(ephemeral[CONF_VOLUME_LEVEL])
+                    if volume_level is not None
+                    else None
+                ),
+                params_override=params,
+            )
+        finally:
+            self._starting_session_depth -= 1
         self._ensure_pulse_timer()
         self._notify_subscribers()
         return started
@@ -1053,7 +1080,7 @@ class AetherPianoCoordinator:
     async def async_toggle_play_stop(self) -> str:
         """Toggle between playing on target speakers and smoothly fading out to stopped."""
         await self.async_load()
-        if self.broadcaster.is_broadcasting:
+        if self.broadcaster.is_active_or_waking:
             await self.watchdog.async_stop_speakers(
                 None, fade_out_seconds=DEFAULT_STOP_FADE_SECONDS
             )
@@ -1068,7 +1095,7 @@ class AetherPianoCoordinator:
         """Compose and crossfade into a fresh classical piano phrase (or persona hand-off) immediately."""
         await self.async_load()
         self._session_seed = secrets.SystemRandom().randint(1, 0x7FFFFFFF)
-        if self.broadcaster.is_broadcasting:
+        if self.broadcaster.is_active_or_waking:
             self.broadcaster.trigger_next_phrase()
         self._notify_subscribers()
 
@@ -1084,7 +1111,8 @@ class AetherPianoCoordinator:
         async with self._lock:
             base_settings = (
                 dict(self._random_override)
-                if self._random_override is not None and self.broadcaster.is_broadcasting
+                if self._random_override is not None
+                and self.broadcaster.is_active_or_waking
                 else dict(self._data["piano_settings"])
             )
             merged = {**base_settings, **partial}
@@ -1105,7 +1133,7 @@ class AetherPianoCoordinator:
             self._data["revision"] = int(self._data["revision"]) + 1
             await self._store.async_save(self._data)
 
-        if self.broadcaster.is_broadcasting:
+        if self.broadcaster.is_active_or_waking:
             self.broadcaster.update_params(self.build_current_piano_params())
 
         if volume_changed and apply_volume_now:
@@ -1123,8 +1151,8 @@ class AetherPianoCoordinator:
 
     @callback
     def _ensure_pulse_timer(self) -> None:
-        """Run a 2s buffer/status refresh timer ONLY while actively broadcasting."""
-        if self.broadcaster.is_broadcasting:
+        """Run a 2s buffer/status refresh timer ONLY while actively broadcasting or waking."""
+        if self.broadcaster.is_active_or_waking:
             if self._unsub_pulse is None:
                 self._unsub_pulse = async_track_time_interval(
                     self.hass,
@@ -1132,7 +1160,8 @@ class AetherPianoCoordinator:
                     timedelta(seconds=2),
                 )
         else:
-            self._random_override = None
+            if self._starting_session_depth == 0:
+                self._random_override = None
             if self._unsub_pulse is not None:
                 with suppress(Exception):
                     self._unsub_pulse()
@@ -1140,13 +1169,16 @@ class AetherPianoCoordinator:
 
     @callback
     def _handle_pulse_tick(self, _now: Any) -> None:
-        if not self.broadcaster.is_broadcasting:
+        if not self.broadcaster.is_active_or_waking:
             self._ensure_pulse_timer()
         self._notify_subscribers()
 
     @callback
     def _handle_runtime_state_change(self) -> None:
-        if not self.broadcaster.is_broadcasting:
+        if (
+            not self.broadcaster.is_active_or_waking
+            and self._starting_session_depth == 0
+        ):
             self._random_override = None
         self._ensure_pulse_timer()
         self._notify_subscribers()
@@ -1178,6 +1210,8 @@ class AetherPianoCoordinator:
         active_speakers = self.watchdog.active_speakers
         playback_status = self.broadcaster.playback_status
         is_bcast = self.broadcaster.is_broadcasting
+        is_waking = self.broadcaster.is_waking
+        is_active = is_bcast or is_waking or self._starting_session_depth > 0
         chars = list(
             normalize_characters_list(
                 st.get(CONF_CHARACTERS),
@@ -1196,8 +1230,11 @@ class AetherPianoCoordinator:
         return {
             "status": playback_status,
             "is_broadcasting": is_bcast,
+            "is_waking": is_waking,
             "is_buffering": self.broadcaster.is_buffering,
-            "random_mode_active": bool(self._random_override is not None and is_bcast),
+            "random_mode_active": bool(
+                self._random_override is not None and is_active
+            ),
             "presets": presets,
             "active_preset_id": active_preset["id"],
             "active_preset_name": active_preset["name"],
@@ -1282,8 +1319,62 @@ class AetherPianoCoordinator:
                         payload["admin_lock"]
                     )
                 if "admin_control_only" in payload:
-                    self._data["global_settings"]["admin_control_only"] = bool(
-                        payload["admin_control_only"]
+                    next_admin_only = bool(payload["admin_control_only"])
+                    raw_existing_yaml = self._data["global_settings"].get(
+                        "yaml_admin_only_cards"
+                    )
+                    yaml_cards: dict[str, str] = (
+                        dict(raw_existing_yaml)
+                        if isinstance(raw_existing_yaml, dict)
+                        else {}
+                    )
+                    raw_existing_overrides = self._data["global_settings"].get(
+                        "yaml_admin_override_sigs"
+                    )
+                    override_sigs: dict[str, str] = (
+                        dict(raw_existing_overrides)
+                        if isinstance(raw_existing_overrides, dict)
+                        else {}
+                    )
+                    source = str(payload.get("source") or "").strip().lower()
+                    raw_cid = payload.get("card_id")
+                    cid = (
+                        _sanitize_slot_id(raw_cid, "")
+                        if raw_cid is not None
+                        else ""
+                    )
+                    base_sig = str(payload.get("base_sig") or "")[:512]
+                    if source == "yaml" and cid:
+                        override_sigs.pop(cid, None)
+                        if next_admin_only:
+                            yaml_cards[cid] = base_sig
+                            while len(yaml_cards) > MAX_CARD_SETTINGS_ENTRIES:
+                                oldest_cid = next(iter(yaml_cards))
+                                yaml_cards.pop(oldest_cid, None)
+                            self._data["global_settings"]["admin_control_only"] = True
+                        else:
+                            yaml_cards.pop(cid, None)
+                            self._data["global_settings"]["admin_control_only"] = bool(
+                                yaml_cards
+                            )
+                    else:
+                        self._data["global_settings"]["admin_control_only"] = (
+                            next_admin_only
+                        )
+                        if not next_admin_only:
+                            for y_cid, y_sig in yaml_cards.items():
+                                override_sigs[y_cid] = y_sig
+                            if cid and base_sig:
+                                override_sigs[cid] = base_sig
+                            while len(override_sigs) > MAX_CARD_SETTINGS_ENTRIES:
+                                oldest_oid = next(iter(override_sigs))
+                                override_sigs.pop(oldest_oid, None)
+                            yaml_cards.clear()
+                        elif cid:
+                            override_sigs.pop(cid, None)
+                    self._data["global_settings"]["yaml_admin_only_cards"] = yaml_cards
+                    self._data["global_settings"]["yaml_admin_override_sigs"] = (
+                        override_sigs
                     )
                 self._data["revision"] = int(self._data["revision"]) + 1
                 self._record_op_locked(op_id)
@@ -1307,7 +1398,13 @@ class AetherPianoCoordinator:
                     "card_id": card_id,
                     "updated_at": _now_ms(),
                     "settings": (
-                        dict(raw_settings) if isinstance(raw_settings, dict) else {}
+                        {
+                            k: v
+                            for k, v in raw_settings.items()
+                            if k != "admin_control_only"
+                        }
+                        if isinstance(raw_settings, dict)
+                        else {}
                     ),
                     "base_config": dict(raw_base) if isinstance(raw_base, dict) else {},
                 }
@@ -1478,7 +1575,7 @@ class AetherPianoCoordinator:
             stopped = await self.watchdog.async_stop_speakers(
                 targets, fade_out_seconds=fade_sec
             )
-            if not self.broadcaster.is_broadcasting:
+            if not self.broadcaster.is_active_or_waking:
                 self._random_override = None
             self._ensure_pulse_timer()
             self._notify_subscribers()
@@ -1490,6 +1587,8 @@ class AetherPianoCoordinator:
             await self.async_next_phrase()
 
         elif action in ("create_preview", "preview_soundscape"):
+            if admin_control_only and not is_admin:
+                raise Unauthorized
             preview_params = self.build_current_piano_params()
             raw_path = await self.async_create_preview_clip(preview_params)
             meta["preview_raw_path"] = raw_path

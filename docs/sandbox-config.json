@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Piano",
   "card_description": "Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "github_owner": "neural-tinker",
   "repo_name": "aether-piano",
   "repo_url": "https://github.com/neural-tinker/aether-piano",
@@ -38,6 +38,15 @@
         "friendly_name": "Study HomePod",
         "icon": "mdi:speaker-wireless",
         "volume_level": 0.35,
+        "supported_features": 152463
+      }
+    },
+    "media_player.bedroom_speaker": {
+      "state": "idle",
+      "attributes": {
+        "friendly_name": "Bedroom Speaker",
+        "icon": "mdi:speaker-wireless",
+        "volume_level": 0.3,
         "supported_features": 152463
       }
     },

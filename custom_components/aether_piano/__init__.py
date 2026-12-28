@@ -268,7 +268,7 @@ def _register_services(
         await coordinator.watchdog.async_stop_speakers(
             targets, fade_out_seconds=fade_sec
         )
-        if not coordinator.broadcaster.is_broadcasting:
+        if not coordinator.broadcaster.is_active_or_waking:
             coordinator._random_override = None
             coordinator._notify_subscribers()
 
@@ -342,7 +342,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.data.get(_ROUTES_REGISTERED_KEY):
         frontend_dir = Path(__file__).parent / "frontend"
         if hasattr(hass, "http") and hass.http is not None:
-            if frontend_dir.is_dir():
+            if await hass.async_add_executor_job(frontend_dir.is_dir):
                 await hass.http.async_register_static_paths(
                     [
                         StaticPathConfig(

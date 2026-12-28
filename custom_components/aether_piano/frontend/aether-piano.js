@@ -1,13 +1,13 @@
 /*!
  * Aether Piano (aether-piano)
- * @version 1.0.1
+ * @version 1.0.2
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
  * Bundled Lovelace card module for Home Assistant custom integration (HACS & HA Marketplace).
  */
 
-const CARD_VERSION = "1.0.1";
+const CARD_VERSION = "1.0.2";
 const CARD_TAG = "aether-piano";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_PREFIX = CARD_TAG.replace(/-/g, "_");
@@ -393,10 +393,78 @@ function parseOverrideEnvelope(rawValue, expectedBaseSig) {
   return null;
 }
 
+function stripGlobalAdminKeys(cfg) {
+  if (!cfg || typeof cfg !== "object") return {};
+  const clone = deepClone(cfg);
+  delete clone.admin_control_only;
+  return clone;
+}
+
+function hashStringFNV1a(input) {
+  let h = 0x811c9dc5;
+  const str = String(input || "");
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function isInsideHaEditCardDialog(startNode) {
+  let cur = startNode;
+  let depth = 0;
+  while (cur && depth < 40) {
+    const tag = cur.tagName ? cur.tagName.toLowerCase() : "";
+    if (tag === "hui-dialog-edit-card" || tag === "hui-card-element-editor") {
+      return true;
+    }
+    if (cur.parentElement) {
+      cur = cur.parentElement;
+    } else {
+      const root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    depth += 1;
+  }
+  return false;
+}
+
+function computeComposedSlotPath(startNode) {
+  const segments = [];
+  let cur = startNode;
+  let depth = 0;
+  while (cur && depth < 40) {
+    const tag = cur.tagName ? cur.tagName.toLowerCase() : "node";
+    const parent = cur.parentNode;
+    let idx = 0;
+    if (parent && parent.children) {
+      for (let i = 0; i < parent.children.length; i += 1) {
+        if (parent.children[i] === cur) {
+          idx = i;
+          break;
+        }
+      }
+    }
+    segments.push(`${tag}_${idx}`);
+    if (cur.parentElement) {
+      cur = cur.parentElement;
+    } else {
+      const root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    depth += 1;
+  }
+  const route =
+    typeof window !== "undefined" && window.location
+      ? `${window.location.pathname || "/"}${window.location.hash || ""}`
+      : "/";
+  return `${route}|${segments.join("/")}`;
+}
+
 function sanitizeOverrideForCaller(overrideCfg, isAdmin, isLocked) {
   if (!overrideCfg || typeof overrideCfg !== "object") return {};
   if (isAdmin || !isLocked) {
-    return deepClone(overrideCfg);
+    return stripGlobalAdminKeys(overrideCfg);
   }
   const filtered = {};
   for (const key of USER_SCOPED_KEYS) {
@@ -425,10 +493,11 @@ function readLocalConfigOverride(cardId, expectedBaseSig) {
 
 function writeLocalConfigOverride(cardId, config, baseSig, updatedAt = Date.now()) {
   try {
+    const sanitizedConfig = stripGlobalAdminKeys(config);
     const envelope = {
-      base_sig: baseSig || computeConfigSignature(config),
+      base_sig: baseSig || computeConfigSignature(sanitizedConfig),
       updated_at: updatedAt,
-      config,
+      config: sanitizedConfig,
     };
     window.localStorage.setItem(getStorageKey(cardId), JSON.stringify(envelope));
   } catch (_) {
@@ -1415,14 +1484,26 @@ class AetherPianoCardEditor extends HTMLElement {
           }
           if (
             (field.key === "admin_lock" || field.key === "admin_control_only") &&
+            !isInsideHaEditCardDialog(this) &&
             this._hass?.user?.is_admin === true &&
             typeof this._hass?.callWS === "function"
           ) {
+            const slotId =
+              this.dataset.yamlSlotId ||
+              (this._config?.card_id ? `id_${this._config.card_id}` : "default");
             Promise.resolve(
               this._hass.callWS({
                 type: `${INTEGRATION_DOMAIN}/mutate`,
                 action: "update_global_settings",
-                payload: { [field.key]: input.checked },
+                payload: {
+                  [field.key]: input.checked,
+                  source:
+                    this.dataset.role === "live-editor" || this.dataset.liveDrawer === "true"
+                      ? "drawer"
+                      : "editor",
+                  card_id: slotId,
+                  base_sig: this.dataset.baseSig || "",
+                },
               })
             ).catch(() => {});
           }
@@ -1777,6 +1858,28 @@ class AetherPianoCardEditor extends HTMLElement {
     this._config = resetConfig;
     this._syncControlsFromConfig();
     this._syncAdminVisibility();
+    if (
+      !isInsideHaEditCardDialog(this) &&
+      this._hass?.user?.is_admin === true &&
+      typeof this._hass?.callWS === "function"
+    ) {
+      const slotId =
+        this.dataset.yamlSlotId ||
+        (this._config?.card_id ? `id_${this._config.card_id}` : `id_${preservedCardId}`);
+      Promise.resolve(
+        this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "update_global_settings",
+          payload: {
+            admin_lock: Boolean(DEFAULT_CONFIG.admin_lock),
+            admin_control_only: Boolean(DEFAULT_CONFIG.admin_control_only),
+            source: "reset",
+            card_id: slotId,
+            base_sig: this.dataset.baseSig || "",
+          },
+        })
+      ).catch(() => {});
+    }
     this._emitConfigChanged(resetConfig);
   }
 
@@ -1845,6 +1948,14 @@ class AetherPianoCard extends HTMLElement {
 
     this._globalAdminLock = null;
     this._globalAdminOnly = false;
+    this._yamlAdminOnlyCards = {};
+    this._yamlAdminOverrideSigs = {};
+    this._yamlHasExplicitAdminControlOnly = false;
+    this._yamlAdminControlOnly = false;
+    this._hasExplicitCardId = false;
+    this._explicitCardId = "";
+    this._prevYamlSlotId = "";
+    this._lastSyncedGlobalAdminSig = "";
     this._backendHydrated = false;
     this._wsUnsub = null;
     this._wsConnRef = null;
@@ -1921,6 +2032,35 @@ class AetherPianoCard extends HTMLElement {
     return this._editPreview;
   }
 
+  _resolveYamlSlotId() {
+    if (this._hasExplicitCardId && this._explicitCardId) {
+      const cleaned = this._explicitCardId.replace(/[^a-zA-Z0-9_:-]+/g, "_").slice(0, 72);
+      if (cleaned) {
+        return `id_${cleaned}`;
+      }
+    }
+    if (!this.isConnected) {
+      return "";
+    }
+    return `anon_${hashStringFNV1a(computeComposedSlotPath(this))}`;
+  }
+
+  _isYamlAdminOnlyEffective() {
+    if (!this._yamlHasExplicitAdminControlOnly || !this._yamlAdminControlOnly) {
+      return false;
+    }
+    const slotId = this._resolveYamlSlotId();
+    if (
+      slotId &&
+      this._yamlAdminOverrideSigs &&
+      Object.prototype.hasOwnProperty.call(this._yamlAdminOverrideSigs, slotId) &&
+      this._yamlAdminOverrideSigs[slotId] === (this._baseSig || "")
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   _isEffectiveAdminLocked() {
     const cardId = this._config?.card_id || "default";
     const localLock = readLocalAdminLock(cardId, this._baseSig);
@@ -1939,7 +2079,123 @@ class AetherPianoCard extends HTMLElement {
   _isControlLockedForCaller() {
     const isAdmin = this._hass?.user?.is_admin === true;
     if (isAdmin) return false;
+    const inEditDialog = this._editPreview || (this.isConnected && this._isInsideEditDialog());
+    if (inEditDialog) {
+      return Boolean(this._config?.admin_control_only);
+    }
+    if (this._backendHydrated) {
+      return Boolean(this._globalAdminOnly || this._isYamlAdminOnlyEffective());
+    }
     return Boolean(this._globalAdminOnly || this._config?.admin_control_only);
+  }
+
+  _maybeSyncYamlGlobalSettings() {
+    if (
+      !this.isConnected ||
+      this._pickerPreviewMode ||
+      this._editPreview ||
+      this._isInsideEditDialog() ||
+      !this._backendHydrated ||
+      this._hass?.user?.is_admin !== true ||
+      typeof this._hass?.callWS !== "function"
+    ) {
+      return;
+    }
+
+    const slotId = this._resolveYamlSlotId();
+    if (!slotId) return;
+    const baseSig = this._baseSig || "";
+
+    if (
+      this._prevYamlSlotId &&
+      this._prevYamlSlotId !== slotId &&
+      this._yamlAdminOnlyCards &&
+      Object.prototype.hasOwnProperty.call(this._yamlAdminOnlyCards, this._prevYamlSlotId)
+    ) {
+      const retiredSlot = this._prevYamlSlotId;
+      this._prevYamlSlotId = slotId;
+      Promise.resolve(
+        this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "update_global_settings",
+          payload: {
+            admin_control_only: false,
+            source: "yaml",
+            card_id: retiredSlot,
+            base_sig: baseSig,
+          },
+        })
+      ).catch(() => {});
+    } else {
+      this._prevYamlSlotId = slotId;
+    }
+
+    const registeredYamlSig =
+      this._yamlAdminOnlyCards &&
+      Object.prototype.hasOwnProperty.call(this._yamlAdminOnlyCards, slotId)
+        ? this._yamlAdminOnlyCards[slotId]
+        : null;
+    const overrideSig =
+      this._yamlAdminOverrideSigs &&
+      Object.prototype.hasOwnProperty.call(this._yamlAdminOverrideSigs, slotId)
+        ? this._yamlAdminOverrideSigs[slotId]
+        : null;
+
+    if (this._yamlHasExplicitAdminControlOnly && this._yamlAdminControlOnly === true) {
+      if (overrideSig === baseSig) {
+        return;
+      }
+      if (!this._globalAdminOnly || registeredYamlSig !== baseSig) {
+        const syncKey = `yaml-on|${slotId}|${baseSig}|${this._globalAdminOnly}|${registeredYamlSig ?? ""}`;
+        if (this._lastSyncedGlobalAdminSig === syncKey) return;
+        this._lastSyncedGlobalAdminSig = syncKey;
+        this._globalAdminOnly = true;
+        this._config = {
+          ...this._config,
+          admin_control_only: true,
+        };
+        this._syncControlsFromStation();
+        Promise.resolve(
+          this._hass.callWS({
+            type: `${INTEGRATION_DOMAIN}/mutate`,
+            action: "update_global_settings",
+            payload: {
+              admin_control_only: true,
+              source: "yaml",
+              card_id: slotId,
+              base_sig: baseSig,
+            },
+          })
+        ).catch(() => {
+          if (this._lastSyncedGlobalAdminSig === syncKey) {
+            this._lastSyncedGlobalAdminSig = "";
+          }
+        });
+      }
+      return;
+    }
+
+    if (registeredYamlSig !== null || (overrideSig !== null && overrideSig !== baseSig)) {
+      const syncKey = `yaml-off|${slotId}|${baseSig}|${registeredYamlSig ?? ""}|${overrideSig ?? ""}`;
+      if (this._lastSyncedGlobalAdminSig === syncKey) return;
+      this._lastSyncedGlobalAdminSig = syncKey;
+      Promise.resolve(
+        this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "update_global_settings",
+          payload: {
+            admin_control_only: false,
+            source: "yaml",
+            card_id: slotId,
+            base_sig: baseSig,
+          },
+        })
+      ).catch(() => {
+        if (this._lastSyncedGlobalAdminSig === syncKey) {
+          this._lastSyncedGlobalAdminSig = "";
+        }
+      });
+    }
   }
 
   _syncDefaultSpeakerFromConfig() {
@@ -1959,7 +2215,17 @@ class AetherPianoCard extends HTMLElement {
     }
 
     const clonedIncoming = deepClone(config);
-    const resolvedCardId = clonedIncoming.card_id || this._config?.card_id || "default";
+    const rawIncomingId =
+      typeof clonedIncoming.card_id === "string" ? clonedIncoming.card_id.trim() : "";
+    this._hasExplicitCardId = Boolean(rawIncomingId);
+    this._explicitCardId = rawIncomingId;
+    const resolvedCardId = rawIncomingId || "default";
+
+    this._yamlHasExplicitAdminControlOnly = Object.prototype.hasOwnProperty.call(
+      clonedIncoming,
+      "admin_control_only"
+    );
+    this._yamlAdminControlOnly = Boolean(clonedIncoming.admin_control_only);
 
     this._baseConfig = {
       ...deepClone(DEFAULT_CONFIG),
@@ -1987,10 +2253,17 @@ class AetherPianoCard extends HTMLElement {
     const isAdmin = this._hass?.user?.is_admin === true;
     const sanitizedLocal = sanitizeOverrideForCaller(localEnv?.config, isAdmin, baseLock);
 
+    const effectiveAdminOnly = inEditDialog
+      ? Boolean(this._baseConfig.admin_control_only)
+      : this._backendHydrated
+      ? Boolean(this._globalAdminOnly || this._isYamlAdminOnlyEffective())
+      : Boolean(this._baseConfig.admin_control_only);
+
     this._config = {
       ...deepClone(this._baseConfig),
       ...sanitizedLocal,
       admin_lock: baseLock,
+      admin_control_only: effectiveAdminOnly,
       type: `custom:${CARD_TAG}`,
       card_id: resolvedCardId,
     };
@@ -2010,11 +2283,14 @@ class AetherPianoCard extends HTMLElement {
         this._applyConfigToView();
         this._hydrateUserConfigFromHass();
         this._ensureBackendSubscription();
+        this._maybeSyncYamlGlobalSettings();
       }
     }
 
     const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
     if (liveEditor && typeof liveEditor.setConfig === "function") {
+      liveEditor.dataset.yamlSlotId = this._resolveYamlSlotId() || "";
+      liveEditor.dataset.baseSig = this._baseSig || "";
       liveEditor.setConfig(this._config);
     }
   }
@@ -2072,6 +2348,7 @@ class AetherPianoCard extends HTMLElement {
       this._syncAdminLockUi();
       this._hydrateUserConfigFromHass();
       this._syncControlsFromStation();
+      this._maybeSyncYamlGlobalSettings();
     }
 
     const mpInputsChanged =
@@ -2169,6 +2446,7 @@ class AetherPianoCard extends HTMLElement {
     }
     this._hydrateUserConfigFromHass();
     this._ensureBackendSubscription();
+    this._maybeSyncYamlGlobalSettings();
 
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", this._boundVisibilityChange);
@@ -3125,10 +3403,45 @@ class AetherPianoCard extends HTMLElement {
 
   _applyBackendPayload(payload) {
     if (!payload || typeof payload !== "object") return;
+    let globalAdminChanged = false;
     if (payload.global_settings && typeof payload.global_settings === "object") {
-      this._globalAdminOnly = Boolean(payload.global_settings.admin_control_only);
+      this._backendHydrated = true;
+      const nextGlobalAdminOnly = Boolean(payload.global_settings.admin_control_only);
+      globalAdminChanged = nextGlobalAdminOnly !== this._globalAdminOnly;
+      this._globalAdminOnly = nextGlobalAdminOnly;
+      this._yamlAdminOnlyCards =
+        payload.global_settings.yaml_admin_only_cards &&
+        typeof payload.global_settings.yaml_admin_only_cards === "object"
+          ? deepClone(payload.global_settings.yaml_admin_only_cards)
+          : {};
+      this._yamlAdminOverrideSigs =
+        payload.global_settings.yaml_admin_override_sigs &&
+        typeof payload.global_settings.yaml_admin_override_sigs === "object"
+          ? deepClone(payload.global_settings.yaml_admin_override_sigs)
+          : {};
       if (typeof payload.global_settings.admin_lock === "boolean") {
         this._globalAdminLock = payload.global_settings.admin_lock;
+      }
+      if (
+        !this._editPreview &&
+        !(this.isConnected && this._isInsideEditDialog())
+      ) {
+        const effectiveAdminOnly = Boolean(
+          nextGlobalAdminOnly || this._isYamlAdminOnlyEffective()
+        );
+        if (Boolean(this._config?.admin_control_only) !== effectiveAdminOnly) {
+          globalAdminChanged = true;
+        }
+        this._config = {
+          ...this._config,
+          admin_control_only: effectiveAdminOnly,
+        };
+        const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+        if (liveEditor && typeof liveEditor.setConfig === "function") {
+          liveEditor.dataset.yamlSlotId = this._resolveYamlSlotId() || "";
+          liveEditor.dataset.baseSig = this._baseSig || "";
+          liveEditor.setConfig(this._config);
+        }
       }
       this._syncAdminLockUi();
     }
@@ -3175,6 +3488,13 @@ class AetherPianoCard extends HTMLElement {
 
       this._syncViewModeHaPickers();
       this._syncControlsFromStation();
+      this._maybeSyncYamlGlobalSettings();
+    } else if (payload.global_settings && typeof payload.global_settings === "object") {
+      if (globalAdminChanged) {
+        this._syncViewModeHaPickers();
+        this._syncControlsFromStation();
+      }
+      this._maybeSyncYamlGlobalSettings();
     }
   }
 
@@ -6531,6 +6851,8 @@ class AetherPianoCard extends HTMLElement {
         });
         drawerBody.appendChild(liveEditor);
       }
+      liveEditor.dataset.yamlSlotId = this._resolveYamlSlotId() || "";
+      liveEditor.dataset.baseSig = this._baseSig || "";
       liveEditor.hass = this._hass;
       liveEditor.setConfig(this._config);
     }
@@ -6562,6 +6884,11 @@ class AetherPianoCard extends HTMLElement {
       this._config = {
         ...nextCfg,
         admin_lock: true,
+        admin_control_only: Boolean(
+          this._backendHydrated
+            ? this._globalAdminOnly || this._isYamlAdminOnlyEffective()
+            : this._config?.admin_control_only
+        ),
         type: `custom:${CARD_TAG}`,
         card_id: cardId,
       };
@@ -6571,13 +6898,27 @@ class AetherPianoCard extends HTMLElement {
         : currentlyLocked;
       if (isAdmin) {
         writeLocalAdminLock(cardId, nextLock, this._baseSig);
+        if (
+          Object.prototype.hasOwnProperty.call(updated, "admin_control_only") &&
+          Boolean(updated.admin_control_only) !== Boolean(this._globalAdminOnly)
+        ) {
+          this._globalAdminOnly = Boolean(updated.admin_control_only);
+        }
       }
       const allowedPatch = sanitizeOverrideForCaller(updated, isAdmin, nextLock);
+      const effectiveAdminOnly = isAdmin
+        ? Boolean(this._globalAdminOnly)
+        : Boolean(
+            this._backendHydrated
+              ? this._globalAdminOnly || this._isYamlAdminOnlyEffective()
+              : this._config?.admin_control_only
+          );
       this._config = {
         ...deepClone(DEFAULT_CONFIG),
         ...deepClone(this._baseConfig),
         ...allowedPatch,
         admin_lock: nextLock,
+        admin_control_only: effectiveAdminOnly,
         type: `custom:${CARD_TAG}`,
         card_id: cardId,
       };
@@ -6617,7 +6958,7 @@ class AetherPianoCard extends HTMLElement {
     const payload = {
       base_sig: this._baseSig || computeConfigSignature(this._baseConfig || this._config),
       updated_at: this._localOverrideUpdatedAt || Date.now(),
-      config: deepClone(this._config),
+      config: stripGlobalAdminKeys(this._config),
     };
     try {
       await this._hass.callWS({
@@ -6700,17 +7041,23 @@ class AetherPianoCard extends HTMLElement {
           isAdmin,
           effectiveLock
         );
+        const effectiveAdminOnly = this._backendHydrated
+          ? Boolean(this._globalAdminOnly || this._isYamlAdminOnlyEffective())
+          : Boolean(this._baseConfig?.admin_control_only);
         this._localOverrideUpdatedAt = remoteEnv.updated_at;
         this._config = {
           ...deepClone(this._baseConfig || DEFAULT_CONFIG),
           ...sanitizedRemote,
           admin_lock: effectiveLock,
+          admin_control_only: effectiveAdminOnly,
           type: `custom:${CARD_TAG}`,
           card_id: cardId,
         };
         writeLocalConfigOverride(cardId, this._config, this._baseSig, remoteEnv.updated_at);
         const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
         if (liveEditor && typeof liveEditor.setConfig === "function") {
+          liveEditor.dataset.yamlSlotId = this._resolveYamlSlotId() || "";
+          liveEditor.dataset.baseSig = this._baseSig || "";
           liveEditor.setConfig(this._config);
         }
         this._applyConfigToView();
@@ -7192,7 +7539,7 @@ if (typeof window !== "undefined") {
   if (!window.__forgeHaLoggedCards.has("aether-piano")) {
     window.__forgeHaLoggedCards.add("aether-piano");
     console.info(
-      `%c ${"Aether Piano"} %c v1.0.1 `,
+      `%c ${"Aether Piano"} %c v1.0.2 `,
       "background:#0ea5e9;color:#082f49;font-weight:700;padding:2px 6px;border-radius:4px 0 0 4px;",
       "background:#1e293b;color:#f8fafc;font-weight:600;padding:2px 6px;border-radius:0 4px 4px 0;"
     );

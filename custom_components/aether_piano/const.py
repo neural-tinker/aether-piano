@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any, Final
 
 DOMAIN: Final = "aether_piano"
-VERSION: Final = "1.0.1"
+VERSION: Final = "1.0.2"
 CARD_SLUG: Final = "aether-piano"
 STATION_TITLE: Final = "Aether Piano"
 
@@ -173,6 +173,8 @@ CONF_MAX_SUBSCRIBERS: Final = "max_subscribers"
 DEFAULT_GLOBAL_SETTINGS: Final[dict[str, Any]] = {
     "admin_lock": True,
     "admin_control_only": False,
+    "yaml_admin_only_cards": {},
+    "yaml_admin_override_sigs": {},
 }
 
 PRESET_PIANO_KEYS: Final[tuple[str, ...]] = (

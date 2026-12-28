@@ -2028,6 +2028,9 @@ class FakePythonIntegrationBackend {
       return;
     }
     if (!adminLocked) return;
+    if (this.domain === "aether_piano") {
+      throwUnauth("Aether Piano card controls are locked to Home Assistant Administrators.");
+    }
     if (
       lowerAct === "create_store" ||
       lowerAct === "create_list" ||
@@ -2065,10 +2068,59 @@ class FakePythonIntegrationBackend {
     let extraMeta = {};
 
     if (lowerAct === "update_global_settings" || lowerAct === "set_admin_lock") {
-      this.state.global_settings = {
-        ...(this.state.global_settings || {}),
-        ...deepClone(payload),
-      };
+      if (this.domain === "aether_piano") {
+        const gs = { ...(this.state.global_settings || {}) };
+        if (Object.prototype.hasOwnProperty.call(payload, "admin_lock")) {
+          gs.admin_lock = Boolean(payload.admin_lock);
+        }
+        if (Object.prototype.hasOwnProperty.call(payload, "admin_control_only")) {
+          const nextAdminOnly = Boolean(payload.admin_control_only);
+          const yamlCards =
+            gs.yaml_admin_only_cards && typeof gs.yaml_admin_only_cards === "object"
+              ? { ...gs.yaml_admin_only_cards }
+              : {};
+          const overrideSigs =
+            gs.yaml_admin_override_sigs && typeof gs.yaml_admin_override_sigs === "object"
+              ? { ...gs.yaml_admin_override_sigs }
+              : {};
+          const source = String(payload.source || "").trim().toLowerCase();
+          const cid = String(payload.card_id || "").trim().slice(0, 64);
+          const baseSig = String(payload.base_sig || "").slice(0, 512);
+          if (source === "yaml" && cid) {
+            delete overrideSigs[cid];
+            if (nextAdminOnly) {
+              yamlCards[cid] = baseSig;
+              gs.admin_control_only = true;
+            } else {
+              delete yamlCards[cid];
+              gs.admin_control_only = Object.keys(yamlCards).length > 0;
+            }
+          } else {
+            gs.admin_control_only = nextAdminOnly;
+            if (!nextAdminOnly) {
+              for (const [yCid, ySig] of Object.entries(yamlCards)) {
+                overrideSigs[yCid] = ySig;
+              }
+              if (cid && baseSig) {
+                overrideSigs[cid] = baseSig;
+              }
+              for (const k of Object.keys(yamlCards)) {
+                delete yamlCards[k];
+              }
+            } else if (cid) {
+              delete overrideSigs[cid];
+            }
+          }
+          gs.yaml_admin_only_cards = yamlCards;
+          gs.yaml_admin_override_sigs = overrideSigs;
+        }
+        this.state.global_settings = gs;
+      } else {
+        this.state.global_settings = {
+          ...(this.state.global_settings || {}),
+          ...deepClone(payload),
+        };
+      }
     } else if (lowerAct === "update_card_settings") {
       const cardType = String(payload.card_type || this.slug || "card");
       const cardId = String(payload.card_id || "default");

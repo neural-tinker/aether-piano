@@ -4,6 +4,12 @@ All notable changes to **Aether Piano** (`aether-piano` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-28
+
+- **Event-Loop & Concurrency Hardening:** Offloaded opening phrase wake synthesis (`subscribe_speaker` releases `self._cond` while rendering) and worker thread teardown (`thread.join`) to the executor, and added thread-safe per-subscriber mastering/fade locking (`bus_lock`) so the Home Assistant event loop never stalls during stream start, live mixer updates, or speaker detach.
+- **Silent Cast Recovery & Volume Restoration Safety:** Captured pre-mute speaker volume once before the first `0.0` mute (preventing failed retries from overwriting it), restored volume inside a shielded `finally` block across give-up, disarm, and task cancellation, and canceled active recovery loops cleanly on manual restarts.
+- **Card-Scoped `admin_control_only` ACL & Multi-Card Sync:** Scoped `admin_control_only` strictly to `<aether-piano>` card controls and `aether_piano/mutate` WebSocket actions (including `create_preview`) while leaving `aether_piano.*` services and entities unrestricted for household scripts/automations, and added collision-free multi-card YAML `admin_control_only` synchronization with drawer override sanitization.
+
 ## [1.0.1] - 2026-12-21
 
 - **Savable 4-Section Recital Presets:** Added the interactive Recital Preset toolbar (`Default` read-only preset + Save/Overwrite, Save New, Rename, and Delete actions persisted in `.storage/aether_piano`), Top-Layer `MODAL-*` Save/Rename Preset dialog, and live-updating `select.aether_piano_preset` entity.

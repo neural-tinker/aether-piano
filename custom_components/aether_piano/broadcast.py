@@ -61,12 +61,15 @@ class SubscriberCursor:
     stream_connected: bool = False
     active_connections: int = 0
     revoked: bool = False
+    bus_lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
     def reset_for_reconnect(self, new_read_pos: int, fade_in_seconds: float) -> str:
         """Rotate cryptographic stream token and re-arm cosine fade-in for Cast reconnect."""
         self.stream_token = secrets.token_urlsafe(24)
         self.read_pos = new_read_pos
-        self.fade_in_total_samples = max(
+        fade_samples = max(
             1,
             int(
                 round(
@@ -77,12 +80,14 @@ class SubscriberCursor:
                 )
             ),
         )
-        self.fade_in_progress_samples = 0
-        self.fade_out_total_samples = None
-        self.fade_out_progress_samples = 0
-        self.fade_out_complete = False
+        with self.bus_lock:
+            self.fade_in_total_samples = fade_samples
+            self.fade_in_progress_samples = 0
+            self.fade_out_total_samples = None
+            self.fade_out_progress_samples = 0
+            self.fade_out_complete = False
+            self.mastering_bus.reset()
         self.was_starved = False
-        self.mastering_bus.reset()
         self.active_connections = 0
         self.stream_connected = False
         self.revoked = False
@@ -91,10 +96,11 @@ class SubscriberCursor:
     def start_fade_out(self, duration_seconds: float) -> None:
         """Begin a smooth cosine S-curve fade-out on this subscriber's stream."""
         total = max(1, int(round(max(0.05, float(duration_seconds)) * SAMPLE_RATE)))
-        self.fade_out_total_samples = total
-        self.fade_out_progress_samples = 0
-        if duration_seconds <= 0.0:
-            self.fade_out_complete = True
+        with self.bus_lock:
+            self.fade_out_total_samples = total
+            self.fade_out_progress_samples = 0
+            if duration_seconds <= 0.0:
+                self.fade_out_complete = True
 
 
 class PianoBroadcastManager:
@@ -130,6 +136,8 @@ class PianoBroadcastManager:
         self._pending_tail: np.ndarray | None = None
         self._write_pos: int = 0
         self._is_broadcasting: bool = False
+        self._is_waking: bool = False
+        self._session_epoch: int = 0
         self._is_buffering: bool = False
         self._current_key_name: str = "Db Major"
         self._current_character: str = "nocturne"
@@ -148,9 +156,23 @@ class PianoBroadcastManager:
             return self._is_broadcasting
 
     @property
+    def is_waking(self) -> bool:
+        """Return True while the opening phrase is being synthesized prior to worker start."""
+        with self._cond:
+            return self._is_waking
+
+    @property
+    def is_active_or_waking(self) -> bool:
+        """Return True while actively broadcasting or in the middle of waking up."""
+        with self._cond:
+            return self._is_broadcasting or self._is_waking
+
+    @property
     def playback_status(self) -> str:
         """Return `stopped`, `buffering`, or `playing`."""
         with self._cond:
+            if self._is_waking:
+                return PlaybackStatus.BUFFERING.value
             if not self._is_broadcasting:
                 return PlaybackStatus.STOPPED.value
             any_connected = any(s.stream_connected for s in self._subscribers.values())
@@ -326,48 +348,10 @@ class PianoBroadcastManager:
             self._write_samples_locked(body)
         self._pending_tail = dry_phrase[-xf:].copy()
 
-    def _wake_locked(self, params: PianoParams) -> None:
-        """Allocate phrase ring buffer, synthesize opening phrase, and launch worker thread."""
-        self._params = params.normalized()
-        self._composer = ClassicalPianoComposer(seed=self._params.seed)
-        self._synth = AetherPianoSynthesizer(sample_rate=SAMPLE_RATE)
-        self._ring = np.zeros(self._capacity_samples, dtype=np.float32)
-        self._pending_tail = None
-        self._write_pos = 0
-        self._phrases_generated = 0
-        self._handoffs_completed = 0
-        self._last_error = None
-        self._is_buffering = True
-        self._force_next_phrase = False
-        self._stop_event.clear()
-
-        (
-            dry_phrase,
-            key_name,
-            active_char,
-            handoffs_count,
-            elapsed_ms,
-        ) = self._compose_and_render_phrase_unlocked(
-            self._composer, self._synth, self._params
-        )
-        self._append_phrase_with_crossfade_locked(dry_phrase)
-        self._current_key_name = key_name
-        self._current_character = active_char
-        self._handoffs_completed = handoffs_count
-        self._phrases_generated = 1
-        self._last_phrase_synth_ms = elapsed_ms
-        self._is_buffering = False
-
-        self._is_broadcasting = True
-        self._worker_thread = threading.Thread(
-            target=self._producer_loop,
-            name="aether_piano_phrase_producer",
-            daemon=True,
-        )
-        self._worker_thread.start()
-
     def _sleep_locked(self) -> threading.Thread | None:
         """Stop worker thread and release all synthesis & ring buffers (0% CPU, 0 MB RAM)."""
+        self._session_epoch += 1
+        self._is_waking = False
         self._stop_event.set()
         thread = self._worker_thread
         self._worker_thread = None
@@ -484,14 +468,16 @@ class PianoBroadcastManager:
                 or abs(prev.brightness - next_params.brightness) >= 8.0
             )
             self._params = next_params
-            if self._is_broadcasting and (splice_phrase or musical_changed):
+            if (self._is_broadcasting or self._is_waking) and (
+                splice_phrase or musical_changed
+            ):
                 self._force_next_phrase = True
                 self._cond.notify_all()
 
     def trigger_next_phrase(self) -> None:
         """Request an immediate smooth modulation/crossfade into a newly composed phrase."""
         with self._cond:
-            if self._is_broadcasting:
+            if self._is_broadcasting or self._is_waking:
                 self._force_next_phrase = True
                 self._cond.notify_all()
 
@@ -510,6 +496,36 @@ class PianoBroadcastManager:
         # Start near the beginning of the newly composed opening phrase!
         return oldest_valid
 
+    def _register_or_refresh_cursor_locked(
+        self,
+        entity_id: str,
+        fade_samples: int,
+    ) -> SubscriberCursor:
+        """Create or refresh a subscriber read cursor (caller holds `self._cond`)."""
+        existing_id = self._entity_to_sub_id.get(entity_id)
+        if existing_id and existing_id in self._subscribers:
+            existing = self._subscribers[existing_id]
+            with existing.bus_lock:
+                existing.fade_out_total_samples = None
+                existing.fade_out_progress_samples = 0
+                existing.fade_out_complete = False
+            return existing
+
+        sub_id = uuid.uuid4().hex
+        token = secrets.token_urlsafe(24)
+        read_pos = self._choose_join_read_pos_locked()
+        cursor = SubscriberCursor(
+            subscriber_id=sub_id,
+            entity_id=entity_id,
+            stream_token=token,
+            read_pos=read_pos,
+            fade_in_total_samples=fade_samples,
+        )
+        self._subscribers[sub_id] = cursor
+        self._entity_to_sub_id[entity_id] = sub_id
+        self._cond.notify_all()
+        return cursor
+
     def subscribe_speaker(
         self,
         entity_id: str,
@@ -517,7 +533,11 @@ class PianoBroadcastManager:
         *,
         fade_in_seconds: float = DEFAULT_FADE_IN_SECONDS,
     ) -> SubscriberCursor:
-        """Subscribe or refresh a media_player speaker on the shared piano stream."""
+        """Subscribe or refresh a media_player speaker on the shared piano stream.
+
+        Opening phrase synthesis and ring-buffer allocation run outside `self._cond` so
+        concurrent status property reads never block while an executor wakes the engine.
+        """
         fade_samples = max(
             1,
             int(
@@ -529,34 +549,95 @@ class PianoBroadcastManager:
                 )
             ),
         )
+        norm_params = params.normalized()
+        wake_epoch: int | None = None
+        composer: ClassicalPianoComposer | None = None
+        synth: AetherPianoSynthesizer | None = None
+
         with self._cond:
-            if not self._is_broadcasting:
-                self._wake_locked(params)
-            else:
-                self._params = params.normalized()
+            if self._is_waking:
+                wait_epoch = self._session_epoch
+                while (
+                    self._is_waking
+                    and self._session_epoch == wait_epoch
+                    and not self._stop_event.is_set()
+                ):
+                    self._cond.wait(timeout=0.25)
+                if self._session_epoch != wait_epoch or self._stop_event.is_set():
+                    raise RuntimeError("Aether Piano broadcaster stopped while waking.")
 
-            existing_id = self._entity_to_sub_id.get(entity_id)
-            if existing_id and existing_id in self._subscribers:
-                existing = self._subscribers[existing_id]
-                existing.fade_out_total_samples = None
-                existing.fade_out_progress_samples = 0
-                existing.fade_out_complete = False
-                return existing
+            if self._is_broadcasting:
+                self._params = norm_params
+                return self._register_or_refresh_cursor_locked(entity_id, fade_samples)
 
-            sub_id = uuid.uuid4().hex
-            token = secrets.token_urlsafe(24)
-            read_pos = self._choose_join_read_pos_locked()
-            cursor = SubscriberCursor(
-                subscriber_id=sub_id,
-                entity_id=entity_id,
-                stream_token=token,
-                read_pos=read_pos,
-                fade_in_total_samples=fade_samples,
+            self._session_epoch += 1
+            wake_epoch = self._session_epoch
+            self._params = norm_params
+            self._is_waking = True
+            self._is_buffering = True
+            self._phrases_generated = 0
+            self._handoffs_completed = 0
+            self._last_error = None
+            self._force_next_phrase = False
+            self._stop_event.clear()
+            composer = ClassicalPianoComposer(seed=norm_params.seed)
+            synth = AetherPianoSynthesizer(sample_rate=SAMPLE_RATE)
+
+        try:
+            ring = np.zeros(self._capacity_samples, dtype=np.float32)
+            (
+                dry_phrase,
+                key_name,
+                active_char,
+                handoffs_count,
+                elapsed_ms,
+            ) = self._compose_and_render_phrase_unlocked(
+                composer, synth, norm_params
             )
-            self._subscribers[sub_id] = cursor
-            self._entity_to_sub_id[entity_id] = sub_id
-            self._cond.notify_all()
-            return cursor
+        except Exception as err:
+            synth.clear_cache()
+            with self._cond:
+                if self._session_epoch == wake_epoch:
+                    self._is_waking = False
+                    self._is_buffering = False
+                    self._last_error = f"Phrase synthesis error: {err}"
+                self._cond.notify_all()
+            raise
+
+        with self._cond:
+            if self._session_epoch != wake_epoch or self._stop_event.is_set():
+                if self._session_epoch == wake_epoch:
+                    self._is_waking = False
+                    self._is_buffering = False
+                synth.clear_cache()
+                self._cond.notify_all()
+                raise RuntimeError("Aether Piano broadcaster shut down while waking.")
+
+            latest_params = self._params
+            self._composer = composer
+            self._synth = synth
+            self._ring = ring
+            self._pending_tail = None
+            self._write_pos = 0
+            self._append_phrase_with_crossfade_locked(dry_phrase)
+            self._current_key_name = key_name
+            self._current_character = active_char
+            self._handoffs_completed = handoffs_count
+            self._phrases_generated = 1
+            self._last_phrase_synth_ms = elapsed_ms
+            self._last_error = None
+            self._is_waking = False
+            self._is_buffering = False
+            self._is_broadcasting = True
+            if latest_params != norm_params:
+                self._force_next_phrase = True
+            self._worker_thread = threading.Thread(
+                target=self._producer_loop,
+                name="aether_piano_phrase_producer",
+                daemon=True,
+            )
+            self._worker_thread.start()
+            return self._register_or_refresh_cursor_locked(entity_id, fade_samples)
 
     def rotate_reconnect_token(
         self, entity_id: str, *, fade_in_seconds: float = DEFAULT_FADE_IN_SECONDS
@@ -581,42 +662,50 @@ class PianoBroadcastManager:
             self._subscribers[sub_id].start_fade_out(fade_out_seconds)
             return True
 
-    def unsubscribe_speaker(self, entity_id: str) -> None:
-        """Revoke token, remove subscriber, and sleep synthesis engine when last speaker leaves."""
-        thread_to_join: threading.Thread | None = None
+    @staticmethod
+    def join_worker_thread(
+        thread: threading.Thread | None, timeout: float = 2.0
+    ) -> None:
+        """Join a stopped producer thread (safe to invoke in an executor job)."""
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=timeout)
+
+    def detach_subscriber(self, entity_id: str) -> threading.Thread | None:
+        """Revoke token, remove subscriber, and return producer thread to join if last speaker left."""
         with self._cond:
             sub_id = self._entity_to_sub_id.pop(entity_id, None)
             if sub_id:
                 sub = self._subscribers.pop(sub_id, None)
                 if sub is not None:
                     sub.revoked = True
-            if not self._subscribers and self._is_broadcasting:
-                thread_to_join = self._sleep_locked()
+            if not self._subscribers and (self._is_broadcasting or self._is_waking):
+                return self._sleep_locked()
+            return None
 
-        if (
-            thread_to_join is not None
-            and thread_to_join.is_alive()
-            and thread_to_join is not threading.current_thread()
-        ):
-            thread_to_join.join(timeout=2.0)
+    def unsubscribe_speaker(self, entity_id: str) -> None:
+        """Revoke token, remove subscriber, and sleep synthesis engine when last speaker leaves."""
+        thread_to_join = self.detach_subscriber(entity_id)
+        self.join_worker_thread(thread_to_join, timeout=2.0)
 
-    def shutdown(self) -> None:
-        """Stop all subscribers, terminate producer thread, and free all RAM buffers."""
-        thread_to_join: threading.Thread | None = None
+    def detach_all_for_shutdown(self) -> threading.Thread | None:
+        """Revoke all subscribers, release buffers, and return producer thread to join."""
         with self._cond:
             for sub in self._subscribers.values():
                 sub.revoked = True
-                sub.fade_out_complete = True
+                with sub.bus_lock:
+                    sub.fade_out_complete = True
             self._subscribers.clear()
             self._entity_to_sub_id.clear()
-            thread_to_join = self._sleep_locked()
+            return self._sleep_locked()
 
-        if (
-            thread_to_join is not None
-            and thread_to_join.is_alive()
-            and thread_to_join is not threading.current_thread()
-        ):
-            thread_to_join.join(timeout=2.0)
+    def shutdown(self) -> None:
+        """Stop all subscribers, terminate producer thread, and free all RAM buffers."""
+        thread_to_join = self.detach_all_for_shutdown()
+        self.join_worker_thread(thread_to_join, timeout=2.0)
 
     def get_subscriber(self, subscriber_id: str) -> SubscriberCursor | None:
         """Look up an active subscriber by UUID."""
@@ -680,46 +769,49 @@ class PianoBroadcastManager:
         if n == 0:
             return dry_chunk
 
-        mastered = sub.mastering_bus.process(
-            dry_chunk,
-            dynamic_mode=params.dynamic_mode,
-            night_high_shelf=params.night_high_shelf,
-        )
+        with sub.bus_lock:
+            mastered = sub.mastering_bus.process(
+                dry_chunk,
+                dynamic_mode=params.dynamic_mode,
+                night_high_shelf=params.night_high_shelf,
+            )
 
-        gain = np.ones(n, dtype=np.float32)
+            gain = np.ones(n, dtype=np.float32)
 
-        if sub.fade_in_progress_samples < sub.fade_in_total_samples:
-            rem = sub.fade_in_total_samples - sub.fade_in_progress_samples
-            span = min(n, rem)
-            prog = (
-                sub.fade_in_progress_samples
-                + np.arange(1, span + 1, dtype=np.float64)
-            ) / sub.fade_in_total_samples
-            env_in = (0.5 - 0.5 * np.cos(math.pi * prog)).astype(np.float32)
-            gain[:span] *= env_in
-            sub.fade_in_progress_samples += span
+            if sub.fade_in_progress_samples < sub.fade_in_total_samples:
+                rem = sub.fade_in_total_samples - sub.fade_in_progress_samples
+                span = min(n, rem)
+                prog = (
+                    sub.fade_in_progress_samples
+                    + np.arange(1, span + 1, dtype=np.float64)
+                ) / sub.fade_in_total_samples
+                env_in = (0.5 - 0.5 * np.cos(math.pi * prog)).astype(np.float32)
+                gain[:span] *= env_in
+                sub.fade_in_progress_samples += span
 
-        if sub.fade_out_total_samples is not None:
             total_out = sub.fade_out_total_samples
-            rem_out = max(0, total_out - sub.fade_out_progress_samples)
-            if rem_out == 0:
-                gain[:] = 0.0
-                sub.fade_out_complete = True
-            else:
-                span_out = min(n, rem_out)
-                prog_out = (
-                    sub.fade_out_progress_samples
-                    + np.arange(1, span_out + 1, dtype=np.float64)
-                ) / total_out
-                env_out = (0.5 * (1.0 + np.cos(math.pi * prog_out))).astype(np.float32)
-                gain[:span_out] *= env_out
-                if span_out < n:
-                    gain[span_out:] = 0.0
-                sub.fade_out_progress_samples += span_out
-                if sub.fade_out_progress_samples >= total_out:
+            if total_out is not None:
+                rem_out = max(0, total_out - sub.fade_out_progress_samples)
+                if rem_out == 0:
+                    gain[:] = 0.0
                     sub.fade_out_complete = True
+                else:
+                    span_out = min(n, rem_out)
+                    prog_out = (
+                        sub.fade_out_progress_samples
+                        + np.arange(1, span_out + 1, dtype=np.float64)
+                    ) / total_out
+                    env_out = (0.5 * (1.0 + np.cos(math.pi * prog_out))).astype(
+                        np.float32
+                    )
+                    gain[:span_out] *= env_out
+                    if span_out < n:
+                        gain[span_out:] = 0.0
+                    sub.fade_out_progress_samples += span_out
+                    if sub.fade_out_progress_samples >= total_out:
+                        sub.fade_out_complete = True
 
-        return (mastered * gain).astype(np.float32, copy=False)
+            return (mastered * gain).astype(np.float32, copy=False)
 
     def read_subscriber_samples(
         self, subscriber_id: str, num_samples: int
@@ -750,7 +842,7 @@ class PianoBroadcastManager:
             if avail < num_samples:
                 # Re-buffering: taper any remaining samples cleanly to digital silence (ZERO noise!)
                 self._is_buffering = True
-                out = np.zeros(num_samples, dtype=np.float32)
+                dry_chunk = np.zeros(num_samples, dtype=np.float32)
                 if avail > 0:
                     tail = self._read_ring_slice_locked(sub.read_pos, avail)
                     sub.read_pos += avail
@@ -763,27 +855,28 @@ class PianoBroadcastManager:
                             )
                         )
                     ).astype(np.float32)
-                    out[:avail] = tail * taper
+                    dry_chunk[:avail] = tail * taper
                 sub.was_starved = True
                 self._cond.notify_all()
-                return self._apply_subscriber_bus_and_fades(sub, out, params)
+            else:
+                dry_chunk = self._read_ring_slice_locked(sub.read_pos, num_samples)
+                sub.read_pos += num_samples
+                if sub.was_starved:
+                    # Smooth 40 ms cosine resume after re-buffering completes
+                    resume_n = min(num_samples, int(round(0.040 * SAMPLE_RATE)))
+                    if resume_n > 4:
+                        dry_chunk[:resume_n] *= (
+                            0.5
+                            - 0.5
+                            * np.cos(
+                                np.linspace(0.0, math.pi, resume_n, dtype=np.float32)
+                            )
+                        )
+                    sub.was_starved = False
+                    if self._min_buffered_samples_locked() >= SAMPLE_RATE:
+                        self._is_buffering = False
 
-            dry_chunk = self._read_ring_slice_locked(sub.read_pos, num_samples)
-            sub.read_pos += num_samples
-            if sub.was_starved:
-                # Smooth 40 ms cosine resume after re-buffering completes
-                resume_n = min(num_samples, int(round(0.040 * SAMPLE_RATE)))
-                if resume_n > 4:
-                    dry_chunk[:resume_n] *= (
-                        0.5
-                        - 0.5
-                        * np.cos(np.linspace(0.0, math.pi, resume_n, dtype=np.float32))
-                    )
-                sub.was_starved = False
-                if self._min_buffered_samples_locked() >= SAMPLE_RATE:
-                    self._is_buffering = False
-
-            self._cond.notify_all()
+                self._cond.notify_all()
 
         return self._apply_subscriber_bus_and_fades(sub, dry_chunk, params)
 
@@ -799,16 +892,21 @@ class PianoBroadcastManager:
         with self._cond:
             return {
                 "playback_status": (
-                    PlaybackStatus.STOPPED.value
-                    if not self._is_broadcasting
+                    PlaybackStatus.BUFFERING.value
+                    if self._is_waking
                     else (
-                        PlaybackStatus.BUFFERING.value
-                        if self._is_buffering
-                        else PlaybackStatus.PLAYING.value
+                        PlaybackStatus.STOPPED.value
+                        if not self._is_broadcasting
+                        else (
+                            PlaybackStatus.BUFFERING.value
+                            if self._is_buffering
+                            else PlaybackStatus.PLAYING.value
+                        )
                     )
                 ),
                 "is_broadcasting": self._is_broadcasting,
-                "is_buffering": self._is_buffering,
+                "is_waking": self._is_waking,
+                "is_buffering": self._is_buffering or self._is_waking,
                 "current_key": self._current_key_name,
                 "active_character": self._current_character,
                 "handoffs_completed": self._handoffs_completed,

@@ -197,8 +197,10 @@ class AetherPianoStreamView(HomeAssistantView):
         try:
             await response.write(build_streaming_wav_header())
 
-            burst_pcm = broadcaster.read_subscriber_pcm(
-                subscriber_id, self._burst_samples
+            burst_pcm = await hass.async_add_executor_job(
+                broadcaster.read_subscriber_pcm,
+                subscriber_id,
+                self._burst_samples,
             )
             if not burst_pcm:
                 return response
