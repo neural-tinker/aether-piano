@@ -2000,7 +2000,7 @@ class FakePythonIntegrationBackend {
     return entry;
   }
 
-  _checkMutationPermission(user, lowerAct, payload) {
+  _checkMutationPermission(user, lowerAct, payload, options = {}) {
     const isAdmin = Boolean(user?.is_admin);
     if (isAdmin) return;
     const gs = this.state?.global_settings || {};
@@ -2029,6 +2029,7 @@ class FakePythonIntegrationBackend {
     }
     if (!adminLocked) return;
     if (this.domain === "aether_piano") {
+      if (options.bypassCardControlLock === true) return;
       throwUnauth("Aether Piano card controls are locked to Home Assistant Administrators.");
     }
     if (
@@ -2053,7 +2054,7 @@ class FakePythonIntegrationBackend {
     }
   }
 
-  mutate(user, action, payload = {}, opId = null) {
+  mutate(user, action, payload = {}, opId = null, options = {}) {
     if (opId && this.processedOps.includes(opId)) {
       return {
         state: this.getStateForUser(user),
@@ -2063,7 +2064,7 @@ class FakePythonIntegrationBackend {
 
     const act = String(action || "").trim();
     const lowerAct = act.toLowerCase();
-    this._checkMutationPermission(user, lowerAct, payload);
+    this._checkMutationPermission(user, lowerAct, payload, options);
 
     let extraMeta = {};
 
@@ -2267,13 +2268,117 @@ class FakePythonIntegrationBackend {
 
     const KEYS = ["Db Major", "Ab Major", "Eb Major", "Bb Major", "F Major", "G Major", "E Minor", "C Minor"];
     const ALL_CHARS = ["nocturne", "prelude", "reverie"];
+    const knownSpeakers = Object.keys(this.config?.extra_entities || {}).filter((eid) => eid.startsWith("media_player."));
+    const fallbackAllSpeakers = knownSpeakers.length > 0 ? knownSpeakers : ["media_player.living_room_speaker"];
 
-    const resolveTargets = () => {
-      const raw = payload.entity_ids || payload.target_speakers;
-      if (Array.isArray(raw) && raw.length) return raw.filter(Boolean);
-      if (typeof raw === "string" && raw) return [raw];
-      if (Array.isArray(piano.target_speakers) && piano.target_speakers.length) return [...piano.target_speakers];
-      return ["media_player.living_room_speaker"];
+    const extractExplicitTargets = ({ includeActiveOnAll = false } = {}) => {
+      const TARGET_SELECTOR_KEYS = [
+        "entity_ids",
+        "target_speakers",
+        "entity_id",
+        "area_id",
+        "device_id",
+        "floor_id",
+        "label_id",
+        "exclude",
+      ];
+      const hasExplicit = TARGET_SELECTOR_KEYS.some(
+        (key) => Object.prototype.hasOwnProperty.call(payload, key) && payload[key] !== null && payload[key] !== undefined
+      );
+      if (!hasExplicit) return null;
+
+      const toStrList = (val) => {
+        if (val === null || val === undefined) return [];
+        if (Array.isArray(val)) return val.map((v) => String(v ?? "").trim()).filter(Boolean);
+        const single = String(val).trim();
+        return single ? [single] : [];
+      };
+
+      const expandTargetSpec = (spec, { includeActive = false } = {}) => {
+        const speakers = [];
+        let matchedAll = false;
+        const pushSpeaker = (id) => {
+          const clean = String(id || "").trim();
+          if (clean.startsWith("media_player.") && !speakers.includes(clean)) {
+            speakers.push(clean);
+          }
+        };
+        const pushAllKnown = () => {
+          for (const sp of fallbackAllSpeakers) pushSpeaker(sp);
+          if (includeActive) {
+            for (const sp of piano.active_speakers || []) pushSpeaker(sp);
+          }
+        };
+
+        const rawEnts =
+          spec.entity_ids !== undefined && spec.entity_ids !== null
+            ? spec.entity_ids
+            : spec.target_speakers !== undefined && spec.target_speakers !== null
+              ? spec.target_speakers
+              : spec.entity_id;
+        for (const clean of toStrList(rawEnts)) {
+          const lower = clean.toLowerCase();
+          if (lower === "none") continue;
+          if (lower === "all") {
+            matchedAll = true;
+            pushAllKnown();
+          } else {
+            pushSpeaker(clean);
+          }
+        }
+
+        for (const devId of toStrList(spec.device_id)) {
+          const lower = devId.toLowerCase();
+          if (lower === "none") continue;
+          if (lower === "all") {
+            pushAllKnown();
+            continue;
+          }
+          if (devId.startsWith("dev_media_player_")) {
+            pushSpeaker(`media_player.${devId.slice("dev_media_player_".length)}`);
+          } else {
+            for (const sp of fallbackAllSpeakers) {
+              if (`dev_${sp.replace(".", "_")}` === devId) pushSpeaker(sp);
+            }
+          }
+        }
+
+        for (const areaId of toStrList(spec.area_id)) {
+          const lower = areaId.toLowerCase();
+          if (lower === "living_room" || lower === "all") {
+            pushAllKnown();
+          }
+        }
+
+        for (const floorId of toStrList(spec.floor_id)) {
+          const lower = floorId.toLowerCase();
+          if (lower === "ground_floor" || lower === "all") {
+            pushAllKnown();
+          }
+        }
+
+        return { speakers, matchedAll };
+      };
+
+      const included = expandTargetSpec(payload, { includeActive: includeActiveOnAll });
+      let resolved = included.speakers;
+
+      if (payload.exclude && typeof payload.exclude === "object" && !Array.isArray(payload.exclude)) {
+        const excluded = expandTargetSpec(payload.exclude, { includeActive: true });
+        if (excluded.matchedAll) return [];
+        const excludedSet = new Set(excluded.speakers);
+        resolved = resolved.filter((sp) => !excludedSet.has(sp));
+      }
+
+      return resolved.slice(0, 12);
+    };
+
+    const resolveFallbackTargets = () => {
+      const saved = Array.isArray(piano.target_speakers)
+        ? piano.target_speakers.filter((id) => typeof id === "string" && id.startsWith("media_player."))
+        : [];
+      if (saved.length > 0) return [...saved];
+      return [fallbackAllSpeakers[0]];
     };
 
     const syncSpeakers = (activeList) => {
@@ -2340,12 +2445,17 @@ class FakePythonIntegrationBackend {
     };
     ensurePresets();
 
-    const applyPresetByIdOrName = (identifier) => {
+    const findPresetByIdOrName = (identifier) => {
       const needle = String(identifier || "").trim().toLowerCase();
       if (!needle) return null;
-      const chosen = piano.presets.find(
-        (p) => p && (String(p.id).toLowerCase() === needle || String(p.name).toLowerCase() === needle)
+      return (
+        piano.presets.find(
+          (p) => p && (String(p.id).toLowerCase() === needle || String(p.name).toLowerCase() === needle)
+        ) || null
       );
+    };
+
+    const applyPresetObject = (chosen) => {
       if (!chosen) return null;
       const snap = extractPresetSnapshot(chosen.settings || DEFAULT_PRESET_SETTINGS);
       for (const k of PRESET_KEYS) piano[k] = deepClone(snap[k]);
@@ -2356,7 +2466,7 @@ class FakePythonIntegrationBackend {
     };
 
     if (lowerAct === "select_preset") {
-      const chosen = applyPresetByIdOrName(payload.preset_id || payload.preset || payload.name);
+      const chosen = applyPresetObject(findPresetByIdOrName(payload.preset_id || payload.preset || payload.name));
       if (!chosen) throw new Error("Preset not found.");
       return { preset: deepClone(chosen) };
     }
@@ -2458,11 +2568,26 @@ class FakePythonIntegrationBackend {
     }
 
     if (lowerAct === "start" || lowerAct === "play" || lowerAct === "start_speakers") {
-      if (payload.preset) {
-        applyPresetByIdOrName(payload.preset);
+      let resolvedPreset = null;
+      if (payload.preset && String(payload.preset).trim()) {
+        resolvedPreset = findPresetByIdOrName(payload.preset);
+        if (!resolvedPreset) {
+          throw new Error(`Unknown Aether Piano preset '${String(payload.preset).trim()}'.`);
+        }
       }
-      const targets = resolveTargets();
-      piano.target_speakers = targets;
+      const explicitTargets = extractExplicitTargets();
+      if (explicitTargets !== null && explicitTargets.length === 0) {
+        throw new Error("No media_player entities matched the specified target.");
+      }
+      const targets = explicitTargets !== null ? explicitTargets : resolveFallbackTargets();
+      if (resolvedPreset) {
+        applyPresetObject(resolvedPreset);
+      }
+      if (explicitTargets !== null && explicitTargets.length > 0) {
+        piano.target_speakers = [...targets];
+      } else if (!Array.isArray(piano.target_speakers) || piano.target_speakers.length === 0) {
+        piano.target_speakers = [...targets];
+      }
       if (payload.dynamic_mode) piano.dynamic_mode = payload.dynamic_mode;
       if (payload.character) piano.character = payload.character;
       if (Array.isArray(payload.characters) && payload.characters.length) piano.characters = [...payload.characters];
@@ -2475,6 +2600,11 @@ class FakePythonIntegrationBackend {
     }
 
     if (lowerAct === "random" || lowerAct === "random_speakers") {
+      const explicitTargets = extractExplicitTargets();
+      if (explicitTargets !== null && explicitTargets.length === 0) {
+        throw new Error("No media_player entities matched the specified target.");
+      }
+      const targets = explicitTargets !== null ? explicitTargets : resolveFallbackTargets();
       if (!this._savedBeforeRandom) {
         this._savedBeforeRandom = deepClone({
           character: piano.character,
@@ -2488,7 +2618,6 @@ class FakePythonIntegrationBackend {
           night_high_shelf: piano.night_high_shelf,
         });
       }
-      const targets = resolveTargets();
       const shuffled = [...ALL_CHARS].sort(() => Math.random() - 0.5);
       const picked = shuffled.slice(0, Math.random() > 0.45 ? 2 : 1);
       piano.characters = picked;
@@ -2510,8 +2639,8 @@ class FakePythonIntegrationBackend {
     }
 
     if (lowerAct === "stop" || lowerAct === "stop_speakers") {
-      const raw = payload.entity_ids;
-      const toStop = Array.isArray(raw) && raw.length ? new Set(raw) : null;
+      const explicitTargets = extractExplicitTargets({ includeActiveOnAll: true });
+      const toStop = explicitTargets !== null ? new Set(explicitTargets) : null;
       const remaining = toStop ? (piano.active_speakers || []).filter((id) => !toStop.has(id)) : [];
       syncSpeakers(remaining);
       if (remaining.length === 0 && this._savedBeforeRandom) {
@@ -3080,6 +3209,29 @@ async function bootstrapSandbox() {
     ground_floor: { floor_id: "ground_floor", name: "Ground Floor", level: 0 },
   };
 
+  function syncAetherPianoSandboxEntities() {
+    if (domain !== "aether_piano" || !pyBackend?.state?.piano) return;
+    const piano = pyBackend.state.piano;
+    const activeSet = new Set(piano.active_speakers || []);
+    for (const entId of Object.keys(statesMap)) {
+      if (!entId.startsWith("media_player.")) continue;
+      const desiredState = activeSet.has(entId) ? "playing" : "idle";
+      if (statesMap[entId]?.state !== desiredState) {
+        mutateEntityState(entId, desiredState, statesMap[entId]?.attributes);
+      }
+    }
+    if (statesMap["sensor.aether_piano_status"]) {
+      const nextStatus = String(piano.status || "stopped");
+      if (statesMap["sensor.aether_piano_status"].state !== nextStatus) {
+        mutateEntityState("sensor.aether_piano_status", nextStatus, statesMap["sensor.aether_piano_status"].attributes);
+      }
+    }
+    const presetSel = cfg.services?.aether_piano?.start?.fields?.preset?.selector?.select;
+    if (presetSel && Array.isArray(piano.presets)) {
+      presetSel.options = piano.presets.map((p) => String(p?.name || "Default"));
+    }
+  }
+
   async function handleWsCommand(msg) {
     const wsType = String(msg?.type || "");
     const actionSuffix = wsType === `${domain}/mutate` && msg?.action ? ` (${msg.action})` : "";
@@ -3144,6 +3296,7 @@ async function bootstrapSandbox() {
       if (wsType === `${domain}/mutate`) {
         try {
           const res = pyBackend.mutate(getActiveUser(), msg.action, msg.payload || {}, msg.op_id || null);
+          syncAetherPianoSandboxEntities();
           renderBackendInspector();
           if (cfg.use_generic_entities === false) renderEntitiesPanel();
           pushLog("WS OK", `${msg.action || "mutate"} -> rev ${res?.meta?.revision ?? "?"}`);
@@ -3244,8 +3397,14 @@ async function bootstrapSandbox() {
     }
 
     if (isIntegration && pyBackend && svcDomain === domain) {
-      pyBackend.mutate(getActiveUser(), service, serviceData || {});
+      const mergedPayload = {
+        ...(target && typeof target === "object" ? target : {}),
+        ...(serviceData && typeof serviceData === "object" ? serviceData : {}),
+      };
+      pyBackend.mutate(getActiveUser(), service, mergedPayload, null, { bypassCardControlLock: true });
+      syncAetherPianoSandboxEntities();
       renderBackendInspector();
+      if (cfg.use_generic_entities === false) renderEntitiesPanel();
       return {};
     }
 
@@ -3396,13 +3555,23 @@ async function bootstrapSandbox() {
         return [{ type: "value", value: String(val) }];
       },
       formatEntityName(stateObj, nameSpec, options) {
-        if (typeof nameSpec === "string") return nameSpec;
         const friendly = stateObj?.attributes?.friendly_name || stateObj?.entity_id || "";
         if (!nameSpec) return friendly;
+        if (typeof nameSpec === "string") {
+          if (nameSpec === "area") return "Living Room";
+          if (nameSpec === "floor") return "Ground Floor";
+          if (nameSpec === "entity" || nameSpec === "device") return friendly;
+          return friendly || nameSpec;
+        }
         const items = Array.isArray(nameSpec) ? nameSpec : [nameSpec];
         const sep = options?.separator ?? " ";
         const resolved = items
           .map((item) => {
+            if (typeof item === "string") {
+              if (item === "area") return "Living Room";
+              if (item === "floor") return "Ground Floor";
+              return friendly;
+            }
             if (!item || typeof item !== "object") return "";
             if (item.type === "text") return item.text || "";
             if (item.type === "area") return "Living Room";

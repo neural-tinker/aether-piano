@@ -1,13 +1,13 @@
 /*!
  * Aether Piano (aether-piano)
- * @version 1.0.2
+ * @version 1.0.3
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
  * Bundled Lovelace card module for Home Assistant custom integration (HACS & HA Marketplace).
  */
 
-const CARD_VERSION = "1.0.2";
+const CARD_VERSION = "1.0.3";
 const CARD_TAG = "aether-piano";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_PREFIX = CARD_TAG.replace(/-/g, "_");
@@ -7539,7 +7539,7 @@ if (typeof window !== "undefined") {
   if (!window.__forgeHaLoggedCards.has("aether-piano")) {
     window.__forgeHaLoggedCards.add("aether-piano");
     console.info(
-      `%c ${"Aether Piano"} %c v1.0.2 `,
+      `%c ${"Aether Piano"} %c v1.0.3 `,
       "background:#0ea5e9;color:#082f49;font-weight:700;padding:2px 6px;border-radius:4px 0 0 4px;",
       "background:#1e293b;color:#f8fafc;font-weight:600;padding:2px 6px;border-radius:0 4px 4px 0;"
     );

@@ -349,6 +349,11 @@ class PianoSpeakerWatchdog:
         return sorted(self._subscribers.keys())
 
     @property
+    def active_or_starting_speakers(self) -> list[str]:
+        """Return sorted list of subscribed or currently waking `media_player` entity IDs."""
+        return sorted(set(self._subscribers.keys()) | set(self._starting_targets))
+
+    @property
     def subscribers_public(self) -> list[dict[str, Any]]:
         """Return public subscriber status dicts for sensors and WebSocket clients."""
         return [

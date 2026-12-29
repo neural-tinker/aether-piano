@@ -4,6 +4,11 @@ All notable changes to **Aether Piano** (`aether-piano` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-29
+
+- **Full Home Assistant `TargetSelection` Resolution & Explicit-Target Validation:** Upgraded `aether_piano.start`, `aether_piano.random`, and `aether_piano.stop` target extraction to resolve areas, floors, labels, devices, groups, Entity Registry UUIDs, exclusions, and `entity_id: all` (including currently waking speakers on `aether_piano.stop`), raising a translated `ServiceValidationError` (`no_target_media_players`) before mutating active presets or falling back to saved speakers when an explicit target matches zero `media_player` entities.
+- **HACS Default Catalog Availability:** Promoted installation documentation to HACS / Home Assistant Marketplace Default Catalog search & one-click My Home Assistant repository flow following `hacs/default` inclusion.
+
 ## [1.0.2] - 2026-12-28
 
 - **Event-Loop & Concurrency Hardening:** Offloaded opening phrase wake synthesis (`subscribe_speaker` releases `self._cond` while rendering) and worker thread teardown (`thread.join`) to the executor, and added thread-safe per-subscriber mastering/fade locking (`bus_lock`) so the Home Assistant event loop never stalls during stream start, live mixer updates, or speaker detach.

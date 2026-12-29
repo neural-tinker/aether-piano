@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any, Final
 
 DOMAIN: Final = "aether_piano"
-VERSION: Final = "1.0.2"
+VERSION: Final = "1.0.3"
 CARD_SLUG: Final = "aether-piano"
 STATION_TITLE: Final = "Aether Piano"
 

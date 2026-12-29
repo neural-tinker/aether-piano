@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 import copy
 from datetime import timedelta
@@ -18,7 +18,11 @@ from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DOMAIN, ATTR_SERVICE, EVENT_SERVICE_REGISTERED
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+)
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.storage import STORAGE_DIR, Store
@@ -146,6 +150,15 @@ def _normalize_speaker_list(raw: Any) -> list[str]:
         if eid.startswith("media_player.") and eid not in out:
             out.append(eid)
     return out[:12]
+
+
+def _extract_explicit_payload_targets(payload: Mapping[str, Any]) -> list[str] | None:
+    """Return normalized `media_player.*` targets when `entity_ids` or `target_speakers` is explicitly provided, else None."""
+    if "entity_ids" in payload and payload["entity_ids"] is not None:
+        return _normalize_speaker_list(payload["entity_ids"])
+    if "target_speakers" in payload and payload["target_speakers"] is not None:
+        return _normalize_speaker_list(payload["target_speakers"])
+    return None
 
 
 def _normalize_piano_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -930,31 +943,43 @@ class AetherPianoCoordinator:
             and self.broadcaster.is_active_or_waking
         )
 
-        preset_applied = False
+        resolved_preset: dict[str, Any] | None = None
         if preset is not None and str(preset).strip():
-            resolved = self.resolve_preset(str(preset).strip())
-            if resolved is None:
+            resolved_preset = self.resolve_preset(str(preset).strip())
+            if resolved_preset is None:
                 raise HomeAssistantError(
                     f"Unknown Aether Piano preset '{str(preset).strip()}'."
                 )
-            await self.async_select_preset(str(resolved["id"]))
+
+        if entity_ids is not None:
+            explicit_targets = _normalize_speaker_list(entity_ids)
+            if not explicit_targets:
+                raise ServiceValidationError(
+                    "No media_player entities matched the specified target.",
+                    translation_domain=DOMAIN,
+                    translation_key="no_target_media_players",
+                )
+            targets = explicit_targets
+        else:
+            explicit_targets = []
+            targets = self._discover_fallback_speakers()
+            if not targets:
+                raise HomeAssistantError(
+                    "Select at least one media_player speaker before starting Aether Piano."
+                )
+
+        preset_applied = False
+        if resolved_preset is not None:
+            await self.async_select_preset(str(resolved_preset["id"]))
             preset_applied = True
         else:
             self._random_override = None
 
-        explicit_targets = _normalize_speaker_list(entity_ids) if entity_ids else []
         if explicit_targets:
             await self.async_update_piano_settings(
                 {CONF_TARGET_SPEAKERS: explicit_targets}, apply_volume_now=False
             )
-
-        targets = explicit_targets or self._discover_fallback_speakers()
-        if not targets:
-            raise HomeAssistantError(
-                "Select at least one media_player speaker before starting Aether Piano."
-            )
-
-        if not self._data["piano_settings"].get(CONF_TARGET_SPEAKERS):
+        elif not self._data["piano_settings"].get(CONF_TARGET_SPEAKERS):
             await self.async_update_piano_settings(
                 {CONF_TARGET_SPEAKERS: targets}, apply_volume_now=False
             )
@@ -993,12 +1018,21 @@ class AetherPianoCoordinator:
     ) -> list[str]:
         """Start an ephemeral randomized solo piano recital that reverts to saved settings on Stop."""
         await self.async_load()
-        explicit_targets = _normalize_speaker_list(entity_ids) if entity_ids else []
-        targets = explicit_targets or self._discover_fallback_speakers()
-        if not targets:
-            raise HomeAssistantError(
-                "Select at least one media_player speaker before starting a random recital."
-            )
+        if entity_ids is not None:
+            explicit_targets = _normalize_speaker_list(entity_ids)
+            if not explicit_targets:
+                raise ServiceValidationError(
+                    "No media_player entities matched the specified target.",
+                    translation_domain=DOMAIN,
+                    translation_key="no_target_media_players",
+                )
+            targets = explicit_targets
+        else:
+            targets = self._discover_fallback_speakers()
+            if not targets:
+                raise HomeAssistantError(
+                    "Select at least one media_player speaker before starting a random recital."
+                )
 
         if not self._data["piano_settings"].get(CONF_TARGET_SPEAKERS):
             await self.async_update_piano_settings(
@@ -1511,7 +1545,7 @@ class AetherPianoCoordinator:
         elif action in ("start", "start_speakers", "play"):
             if admin_control_only and not is_admin:
                 raise Unauthorized
-            raw_targets = payload.get("entity_ids") or payload.get("target_speakers")
+            targets = _extract_explicit_payload_targets(payload)
             duration_raw = payload.get("duration_minutes")
             duration_val = (
                 int(duration_raw)
@@ -1520,7 +1554,7 @@ class AetherPianoCoordinator:
             )
             try:
                 started = await self.async_start_station(
-                    _normalize_speaker_list(raw_targets) if raw_targets else None,
+                    targets,
                     preset=(
                         str(payload["preset"]).strip()
                         if payload.get("preset")
@@ -1545,7 +1579,7 @@ class AetherPianoCoordinator:
         elif action in ("random", "random_speakers"):
             if admin_control_only and not is_admin:
                 raise Unauthorized
-            raw_targets = payload.get("entity_ids") or payload.get("target_speakers")
+            targets = _extract_explicit_payload_targets(payload)
             duration_raw = payload.get("duration_minutes")
             duration_val = (
                 int(duration_raw)
@@ -1554,7 +1588,7 @@ class AetherPianoCoordinator:
             )
             try:
                 started = await self.async_start_random_session(
-                    _normalize_speaker_list(raw_targets) if raw_targets else None,
+                    targets,
                     dynamic_mode=payload.get(CONF_DYNAMIC_MODE),
                     volume_level=payload.get(CONF_VOLUME_LEVEL),
                     duration_minutes=duration_val,
@@ -1567,11 +1601,10 @@ class AetherPianoCoordinator:
         elif action in ("stop", "stop_speakers"):
             if admin_control_only and not is_admin:
                 raise Unauthorized
-            raw_targets = payload.get("entity_ids")
+            targets = _extract_explicit_payload_targets(payload)
             fade_sec = float(
                 payload.get("fade_out_seconds", DEFAULT_STOP_FADE_SECONDS)
             )
-            targets = _normalize_speaker_list(raw_targets) if raw_targets else None
             stopped = await self.watchdog.async_stop_speakers(
                 targets, fade_out_seconds=fade_sec
             )

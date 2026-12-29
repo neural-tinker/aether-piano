@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -10,9 +11,24 @@ from homeassistant.components import frontend
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_AREA_ID, ATTR_DEVICE_ID, ATTR_ENTITY_ID, Platform
+from homeassistant.const import (
+    ATTR_AREA_ID,
+    ATTR_DEVICE_ID,
+    ATTR_ENTITY_ID,
+    CONF_EXCLUDE,
+    ENTITY_MATCH_ALL,
+    ENTITY_MATCH_NONE,
+    Platform,
+)
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers import config_validation as cv
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import (
+    area_registry as ar,
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+    target as target_helpers,
+)
 from homeassistant.helpers.service import (
     async_extract_entity_ids,
     async_set_service_schema,
@@ -77,6 +93,7 @@ _FALLBACK_TARGET_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_AREA_ID): vol.All(cv.ensure_list, [cv.string]),
     vol.Optional("floor_id"): vol.All(cv.ensure_list, [cv.string]),
     vol.Optional("label_id"): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional(CONF_EXCLUDE): dict,
 }
 
 _TARGET_FIELDS: dict[Any, Any] = dict(
@@ -139,31 +156,304 @@ SERVICE_SET_DYNAMICS_SCHEMA = vol.Schema(
 )
 
 
-async def _async_resolve_target_media_players(
-    hass: HomeAssistant, call: ServiceCall
-) -> list[str]:
-    """Resolve `media_player.*` entity IDs from explicit `entity_id` or HA `target` selectors."""
-    discovered: list[str] = []
-    raw_eids = call.data.get(ATTR_ENTITY_ID)
-    if isinstance(raw_eids, str):
-        discovered.append(raw_eids)
-    elif isinstance(raw_eids, list):
-        discovered.extend(str(item) for item in raw_eids)
+_TARGET_KEYS: tuple[str, ...] = (
+    ATTR_ENTITY_ID,
+    ATTR_DEVICE_ID,
+    ATTR_AREA_ID,
+    "floor_id",
+    "label_id",
+    CONF_EXCLUDE,
+)
+
+
+def _has_explicit_service_target(call: ServiceCall) -> bool:
+    """Return True when the service call explicitly supplied any HA target selector key."""
+    return any(key in call.data for key in _TARGET_KEYS)
+
+
+def _resolve_entity_ids_or_uuids(
+    hass: HomeAssistant, raw_value: Any
+) -> tuple[list[str], bool]:
+    """Resolve entity IDs or 32-hex Entity Registry UUIDs, detecting `entity_id: all`."""
+    if raw_value is None or raw_value == ENTITY_MATCH_NONE:
+        return [], False
+    if isinstance(raw_value, str):
+        items = [raw_value]
+    elif isinstance(raw_value, Iterable):
+        items = [str(item) for item in raw_value if item is not None]
+    else:
+        return [], False
+
+    ent_reg: er.EntityRegistry | None = None
+    with suppress(Exception):
+        ent_reg = er.async_get(hass)
+
+    resolved: list[str] = []
+    match_all = False
+    for raw_item in items:
+        cleaned = raw_item.strip()
+        if not cleaned or cleaned == ENTITY_MATCH_NONE:
+            continue
+        if cleaned == ENTITY_MATCH_ALL:
+            match_all = True
+            continue
+        if "." in cleaned:
+            if cleaned not in resolved:
+                resolved.append(cleaned)
+            continue
+        if ent_reg is not None:
+            entry = ent_reg.entities.get_entry(cleaned)
+            if entry is not None and entry.entity_id not in resolved:
+                resolved.append(entry.entity_id)
+    return resolved, match_all
+
+
+def _normalize_target_data(
+    hass: HomeAssistant, data: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[str], bool, bool]:
+    """Normalize UUIDs and `all`/`none` tokens in top-level and `exclude` target dicts."""
+    normalized: dict[str, Any] = dict(data)
+    ordered_explicit_eids: list[str] = []
+    include_all = False
+    if ATTR_ENTITY_ID in normalized:
+        ordered_explicit_eids, include_all = _resolve_entity_ids_or_uuids(
+            hass, normalized[ATTR_ENTITY_ID]
+        )
+        normalized[ATTR_ENTITY_ID] = ordered_explicit_eids
+
+    exclude_all = False
+    raw_exclude = normalized.get(CONF_EXCLUDE)
+    if isinstance(raw_exclude, Mapping):
+        excl_copy: dict[str, Any] = dict(raw_exclude)
+        if ATTR_ENTITY_ID in excl_copy:
+            excl_eids, exclude_all = _resolve_entity_ids_or_uuids(
+                hass, excl_copy[ATTR_ENTITY_ID]
+            )
+            excl_copy[ATTR_ENTITY_ID] = excl_eids
+        normalized[CONF_EXCLUDE] = excl_copy
+
+    return normalized, ordered_explicit_eids, include_all, exclude_all
+
+
+def _extract_registry_targets_fallback(
+    hass: HomeAssistant, spec: Mapping[str, Any]
+) -> set[str]:
+    """Resolve entity/device/area/floor/label targets directly from HA registries when TargetSelection is unavailable."""
+    out: set[str] = set()
+    eids = spec.get(ATTR_ENTITY_ID)
+    if isinstance(eids, str) and eids not in (ENTITY_MATCH_ALL, ENTITY_MATCH_NONE):
+        out.add(eids)
+    elif isinstance(eids, Iterable) and not isinstance(eids, (str, bytes)):
+        out.update(
+            str(eid)
+            for eid in eids
+            if eid and str(eid) not in (ENTITY_MATCH_ALL, ENTITY_MATCH_NONE)
+        )
+
+    def _to_set(val: Any) -> set[str]:
+        if val is None or val == ENTITY_MATCH_NONE:
+            return set()
+        if isinstance(val, str):
+            return {val.strip()} if val.strip() else set()
+        if isinstance(val, Iterable):
+            return {str(v).strip() for v in val if v is not None and str(v).strip()}
+        return set()
+
+    want_areas = _to_set(spec.get(ATTR_AREA_ID))
+    want_devs = _to_set(spec.get(ATTR_DEVICE_ID))
+    want_floors = _to_set(spec.get("floor_id"))
+    want_labels = _to_set(spec.get("label_id"))
+    if not (want_areas or want_devs or want_floors or want_labels):
+        return out
 
     with suppress(Exception):
-        try:
-            extracted = await async_extract_entity_ids(call)
-        except TypeError:
-            extracted = await async_extract_entity_ids(hass, call)  # type: ignore[arg-type]
-        for eid in extracted:
-            if eid not in discovered:
-                discovered.append(eid)
+        ent_reg = er.async_get(hass)
+        dev_reg: dr.DeviceRegistry | None = None
+        area_reg: ar.AreaRegistry | None = None
+        with suppress(Exception):
+            dev_reg = dr.async_get(hass)
+        with suppress(Exception):
+            area_reg = ar.async_get(hass)
+        for entry in ent_reg.entities.values():
+            dev = (
+                dev_reg.async_get(entry.device_id)
+                if dev_reg is not None and entry.device_id
+                else None
+            )
+            eff_area_id = entry.area_id or (dev.area_id if dev is not None else None)
+            area = (
+                area_reg.async_get_area(eff_area_id)
+                if area_reg is not None and eff_area_id
+                else None
+            )
+            eff_floor_id = area.floor_id if area is not None else None
+            eff_labels = (
+                set(entry.labels or ())
+                | (set(dev.labels or ()) if dev is not None else set())
+                | (set(area.labels or ()) if area is not None else set())
+            )
+            if (
+                (entry.device_id and entry.device_id in want_devs)
+                or (eff_area_id and eff_area_id in want_areas)
+                or (eff_floor_id and eff_floor_id in want_floors)
+                or bool(eff_labels & want_labels)
+            ):
+                out.add(entry.entity_id)
+    return out
 
-    return [
-        eid.strip()
-        for eid in discovered
-        if isinstance(eid, str) and eid.strip().startswith("media_player.")
-    ]
+
+async def _async_resolve_target_media_players(
+    hass: HomeAssistant,
+    call: ServiceCall,
+    *,
+    include_unavailable_all: bool = False,
+    extra_all_candidates: Iterable[str] = (),
+) -> list[str]:
+    """Resolve `media_player.*` entity IDs from explicit `entity_id` or HA `target` selectors."""
+    normalized, ordered_explicit_eids, include_all, exclude_all = (
+        _normalize_target_data(hass, call.data)
+    )
+    if exclude_all:
+        return []
+
+    excluded_ids: set[str] = set()
+    raw_exclude = normalized.get(CONF_EXCLUDE)
+    if isinstance(raw_exclude, Mapping):
+        excl_eids = raw_exclude.get(ATTR_ENTITY_ID)
+        if isinstance(excl_eids, list):
+            excluded_ids.update(str(eid) for eid in excl_eids if eid)
+
+    referenced_ids: set[str] = set()
+    extracted_via_target_helpers = False
+
+    with suppress(Exception):
+        target_selection = target_helpers.TargetSelection(normalized)
+        extract_excluded_fn = getattr(
+            target_helpers, "async_extract_excluded_entity_ids", None
+        )
+        if callable(extract_excluded_fn):
+            excluded_ids.update(
+                extract_excluded_fn(hass, target_selection, expand_group=True)
+            )
+        elif isinstance(raw_exclude, Mapping):
+            excl_selection = target_helpers.TargetSelection(dict(raw_exclude))
+            excl_referenced = target_helpers.async_extract_referenced_entity_ids(
+                hass, excl_selection, expand_group=True
+            )
+            excl_resolved, _ = _resolve_entity_ids_or_uuids(
+                hass,
+                excl_referenced.referenced | excl_referenced.indirectly_referenced,
+            )
+            excluded_ids.update(excl_resolved)
+
+        referenced = target_helpers.async_extract_referenced_entity_ids(
+            hass, target_selection, expand_group=True
+        )
+        ref_resolved, _ = _resolve_entity_ids_or_uuids(
+            hass, referenced.referenced | referenced.indirectly_referenced
+        )
+        referenced_ids = set(ref_resolved) - excluded_ids
+        extracted_via_target_helpers = True
+
+    if not extracted_via_target_helpers:
+        if isinstance(raw_exclude, Mapping):
+            excluded_ids.update(_extract_registry_targets_fallback(hass, raw_exclude))
+            if any(
+                k in raw_exclude
+                for k in (
+                    ATTR_ENTITY_ID,
+                    ATTR_DEVICE_ID,
+                    ATTR_AREA_ID,
+                    "floor_id",
+                    "label_id",
+                )
+            ):
+                with suppress(Exception):
+                    excl_call = ServiceCall(
+                        hass,
+                        call.domain,
+                        call.service,
+                        dict(raw_exclude),
+                        context=call.context,
+                    )
+                    try:
+                        excl_extracted = await async_extract_entity_ids(excl_call)
+                    except TypeError:
+                        excl_extracted = await async_extract_entity_ids(
+                            hass, excl_call  # type: ignore[arg-type]
+                        )
+                    excl_resolved, _ = _resolve_entity_ids_or_uuids(
+                        hass, excl_extracted
+                    )
+                    excluded_ids.update(excl_resolved)
+
+        norm_no_excl = {
+            k: v for k, v in normalized.items() if k != CONF_EXCLUDE
+        }
+        extracted_set: set[str] = _extract_registry_targets_fallback(hass, norm_no_excl)
+        if any(
+            k in norm_no_excl
+            for k in (
+                ATTR_ENTITY_ID,
+                ATTR_DEVICE_ID,
+                ATTR_AREA_ID,
+                "floor_id",
+                "label_id",
+            )
+        ):
+            with suppress(Exception):
+                norm_call = ServiceCall(
+                    hass,
+                    call.domain,
+                    call.service,
+                    norm_no_excl,
+                    context=call.context,
+                )
+                try:
+                    raw_extracted = await async_extract_entity_ids(norm_call)
+                except TypeError:
+                    raw_extracted = await async_extract_entity_ids(
+                        hass, norm_call  # type: ignore[arg-type]
+                    )
+                resolved_extracted, _ = _resolve_entity_ids_or_uuids(
+                    hass, raw_extracted
+                )
+                extracted_set.update(resolved_extracted)
+        referenced_ids = (extracted_set | set(ordered_explicit_eids)) - excluded_ids
+        extracted_via_target_helpers = True
+
+    if not extracted_via_target_helpers:
+        referenced_ids = set(ordered_explicit_eids) - excluded_ids
+
+    ordered_candidates: list[str] = []
+    if include_all:
+        with suppress(Exception):
+            for st in sorted(
+                hass.states.async_all("media_player"), key=lambda s: s.entity_id
+            ):
+                if (
+                    include_unavailable_all
+                    or st.state not in ("unavailable", "unknown")
+                ) and st.entity_id not in excluded_ids:
+                    ordered_candidates.append(st.entity_id)
+        for extra_eid in extra_all_candidates:
+            if extra_eid not in excluded_ids:
+                ordered_candidates.append(extra_eid)
+
+    for eid in ordered_explicit_eids:
+        if eid in referenced_ids:
+            ordered_candidates.append(eid)
+    for eid in sorted(referenced_ids):
+        ordered_candidates.append(eid)
+
+    resolved: list[str] = []
+    for eid in ordered_candidates:
+        if not isinstance(eid, str):
+            continue
+        cleaned = eid.strip()
+        if cleaned.startswith("media_player.") and cleaned not in resolved:
+            resolved.append(cleaned)
+    return resolved
 
 
 async def _async_register_lovelace_resource(hass: HomeAssistant) -> bool:
@@ -228,17 +518,37 @@ def _register_services(
     """Register `aether_piano.start`, `aether_piano.random`, `aether_piano.stop`, and `aether_piano.set_dynamics`."""
 
     async def _async_handle_start(call: ServiceCall) -> None:
-        targets = await _async_resolve_target_media_players(hass, call)
+        targets = (
+            await _async_resolve_target_media_players(hass, call)
+            if _has_explicit_service_target(call)
+            else None
+        )
+        if targets is not None and not targets:
+            raise ServiceValidationError(
+                "No media_player entities matched the specified target.",
+                translation_domain=DOMAIN,
+                translation_key="no_target_media_players",
+            )
         await coordinator.async_start_station(
-            targets or None,
+            targets,
             preset=call.data.get(ATTR_PRESET, DEFAULT_PRESET_NAME),
             duration_minutes=call.data.get(ATTR_DURATION_MINUTES, 0),
         )
 
     async def _async_handle_random(call: ServiceCall) -> None:
-        targets = await _async_resolve_target_media_players(hass, call)
+        targets = (
+            await _async_resolve_target_media_players(hass, call)
+            if _has_explicit_service_target(call)
+            else None
+        )
+        if targets is not None and not targets:
+            raise ServiceValidationError(
+                "No media_player entities matched the specified target.",
+                translation_domain=DOMAIN,
+                translation_key="no_target_media_players",
+            )
         await coordinator.async_start_random_session(
-            targets or None,
+            targets,
             dynamic_mode=call.data.get(ATTR_DYNAMIC_MODE),
             volume_level=call.data.get(ATTR_VOLUME_LEVEL),
             duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
@@ -247,19 +557,14 @@ def _register_services(
         )
 
     async def _async_handle_stop(call: ServiceCall) -> None:
-        has_explicit_target = any(
-            key in call.data
-            for key in (
-                ATTR_ENTITY_ID,
-                ATTR_DEVICE_ID,
-                ATTR_AREA_ID,
-                "floor_id",
-                "label_id",
-            )
-        )
         targets = (
-            await _async_resolve_target_media_players(hass, call)
-            if has_explicit_target
+            await _async_resolve_target_media_players(
+                hass,
+                call,
+                include_unavailable_all=True,
+                extra_all_candidates=coordinator.watchdog.active_or_starting_speakers,
+            )
+            if _has_explicit_service_target(call)
             else None
         )
         fade_sec = float(

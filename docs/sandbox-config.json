@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Piano",
   "card_description": "Procedural solo classical piano console with pure-NumPy string synthesis, multi-persona cadential hand-offs, Daytime/Nighttime dynamics, and LAN speaker streaming.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "github_owner": "neural-tinker",
   "repo_name": "aether-piano",
   "repo_url": "https://github.com/neural-tinker/aether-piano",
@@ -82,7 +82,9 @@
             "selector": {
               "select": {
                 "options": [
-                  "Default"
+                  "Default",
+                  "Evening Salon",
+                  "Midnight Felt"
                 ],
                 "custom_value": true
               }

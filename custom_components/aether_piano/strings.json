@@ -191,5 +191,10 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "no_target_media_players": {
+      "message": "No media_player entities matched the specified target."
+    }
   }
 }
